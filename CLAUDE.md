@@ -36,12 +36,12 @@ cd build && ./HomeAssistantCore
 - `POST /api/commission`은 비동기: 202 + `jobId`, 결과는 `GET /api/commission/{jobId}`(PENDING → RUNNING → SUCCEEDED/FAILED, 끝난 작업 1시간, 메모리에만). `CommissioningService` 작업 스레드 1개, 동시 1개(대기·실행 중이면 409 `COMMISSION_BUSY`). `payload`는 MATTER 설정 코드(수동 11·21자리 또는 QR `MT:`, chip-tool `pairing code-wifi`에 그대로 넘김 — 판별자 고정값 없음) / TCP_DIY 서버 LAN IP, 빈 값이면 앱이 접속한 서버 주소(LAN IPv4가 아니면 400). 제한 시간 MATTER 190초(페어링 180초, 실측 최대 37.2초)·TCP_DIY 약 30초.
 
 ### MatterController
-- chip-tool은 `ChipToolRunner`(`ProcessChipToolRunner`)로만, **한 번에 하나만** 실행합니다(`chipToolMutex_`: chip-tool 저장소가 잠금 없이 고정 이름 임시 파일로 쓰기 때문. 제어·상태·전력은 10초 기다린 뒤 건너뜀(오프라인 표시 안 함), 페어링·시리얼·unpair는 끝까지 대기): 셸 없이 fork+execv, 인자 배열(`str:` 접두사), 새 프로세스 그룹, 제한 시간(제어·상태·전력 5초, 시리얼·unpair 10초, 페어링 180초) 뒤 SIGTERM→SIGKILL, 출력 1MiB 상한, 비밀값(SSID·비밀번호·설정 코드·PIN, 4바이트 이상) 마스킹(잘린 출력은 끝 정리 뒤 마스킹), 페어링 실패 로그는 끝 4KiB만.
+- chip-tool은 `ChipToolRunner`(`ProcessChipToolRunner`)로만, **한 번에 하나만** 실행합니다(`chipToolMutex_`: chip-tool 저장소가 잠금 없이 고정 이름 임시 파일로 쓰기 때문). 대기 정책은 호출 때 명시합니다(`ChipToolWait`): `UntilFree`(페어링·시리얼·등록 거절 unpair)는 끝까지, `Bounded`(제어·상태·전력·E4 unpair)는 긴 명령이 돌면 바로, 짧은 명령끼리는 10초까지 기다린 뒤 `busy`(오프라인·상태 변경 없음, E2 502·E4 `unpaired:false`). 실행: 셸 없이 fork+execv, 인자 배열(`str:` 접두사), 새 프로세스 그룹, 제한 시간(제어·상태·전력 5초, 시리얼·unpair 10초, 페어링 180초) 뒤 SIGTERM→SIGKILL, 출력 1MiB 상한, 비밀값(SSID·비밀번호·설정 코드·PIN, 4바이트 이상) 마스킹(잘린 출력은 끝 정리 뒤 마스킹), 페어링 실패 로그는 끝 4KiB만.
 - 성공 판정은 **종료 코드 0 + 출력 성공 문구**(실기 2026-11-20에서 모든 명령이 성공 때 0 확인).
 - 시리얼↔nodeId는 `config/registered_devices.txt`(`serial,nodeId`, 임시 파일+fsync+rename). chip-tool 저장소(fabric 키·KVS)는 모든 실행에 `--storage-directory ../config/chip-tool`(0700, 시작 때 생성)로 넘깁니다. `/tmp`는 tmpfs라 재부팅하면 지워지므로 쓰지 않습니다(SDK 고정 플랫폼 ini 3개만 `/tmp`에 남음).
 
 ### TCP
-- `TcpServer`(수락·연결 맵·상한 32·재접속 교체) + `TcpConnection`(요청·응답 1쌍 락, 1초 마감, 한 줄 4KiB, 마지막 유효 JSON 객체 줄 사용, 끊김·오류·상한 초과면 바로 닫고 줄 없는 단순 시간 초과는 **연속 2회째에** 닫음 — 펌웨어가 서버가 닫으면 재접속하지 않음). 기기 메시지 바이트는 기존과 같아야 합니다(펌웨어 호환).
+- `TcpServer`(수락·연결 맵·상한 32·재접속 교체) + `TcpConnection`(요청·응답 1쌍 락, 1초 마감, 한 줄 4KiB, 마지막 유효 JSON 객체 줄 사용, 끊김·오류·상한 초과면 바로 닫고 유효 응답 없는 시간 초과(깨진 줄 포함)는 **연속 2회째에** 닫음 — 펌웨어가 서버가 닫으면 재접속하지 않음. 시간 초과 뒤 첫 요청은 보내기 전 최대 500ms 늦은 응답 한 줄을 받아 버림 — 요청 번호 없는 프로토콜). 기기 메시지 바이트는 기존과 같아야 합니다(펌웨어 호환).
 - 기기 ID: `TCP_<MAC12>`(`/proc/net/arp`에서 찾은 Wi-Fi MAC), E1에 마지막 접속 `ip`. MAC을 못 찾으면 미식별로 30초 뒤 닫힘, 같은 ID 재접속은 생존 확인 뒤 교체. 1차의 `ARD_<IP>`는 자동 이전 없음(전환일에 재등록).
 
 ### 데이터
