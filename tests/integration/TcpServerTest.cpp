@@ -162,17 +162,52 @@ TEST_F(TcpServerTest, StaleInputBeforeRequestIsDiscarded) {
 
 // ---- 실패 처리 ----
 
-TEST_F(TcpServerTest, NoResponseTimesOutInAboutOneSecondAndDropsConnection) {
+// 한 번 무응답은 약 1초에 실패하되 연결은 유지하고, 연속 두 번째에 닫고 맵에서 뺀다
+TEST_F(TcpServerTest, NoResponseTimesOutInAboutOneSecondAndDropsConnectionAfterTwoTimeouts) {
     auto device = connect(2);
     const auto started = std::chrono::steady_clock::now();
-    const json result = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest());
+    const json first = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest());
     const auto elapsed = std::chrono::steady_clock::now() - started;
 
-    EXPECT_TRUE(result.is_null());
+    EXPECT_TRUE(first.is_null());
     EXPECT_GE(elapsed, 900ms);
     EXPECT_LT(elapsed, 1500ms);
+    EXPECT_TRUE(isConnected(device->id()));
+    EXPECT_FALSE(device->waitClosedByServer(200ms));
+
+    const json second = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest());
+    EXPECT_TRUE(second.is_null());
     EXPECT_FALSE(isConnected(device->id()));
     EXPECT_TRUE(device->waitClosedByServer());
+}
+
+// 한 번 늦은 뒤 다음 요청에는 정상 응답: 늦게 온 첫 응답은 버리고 새 응답만 쓴다(뒤섞임 없음)
+TEST_F(TcpServerTest, LateReplyAfterOneTimeoutIsDiscardedAndNextRequestSucceeds) {
+    auto device = connect(2);
+    const json first = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 300ms);
+    EXPECT_TRUE(first.is_null());
+    device->readLine(500ms);                      // 첫 요청 줄
+    device->send("{\"state\":\"LATE\"}\n");       // 마감 뒤 도착한 첫 응답
+    std::this_thread::sleep_for(50ms);
+    device->serveInBackground([](const std::string&) { return std::string("{\"state\":\"FRESH\"}\n"); });
+    const json second = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest());
+    device->stopServing();
+    ASSERT_TRUE(second.is_object());
+    EXPECT_EQ(second["state"], "FRESH");
+    EXPECT_TRUE(isConnected(device->id()));
+}
+
+// 무응답 → 정상 → 무응답이면 횟수가 되돌아가 연결을 유지한다
+TEST_F(TcpServerTest, SuccessfulReplyResetsTimeoutCount) {
+    auto device = connect(2);
+    EXPECT_TRUE(server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 200ms).is_null());
+    device->readLine(500ms);
+    device->serveInBackground([](const std::string&) { return std::string("{\"state\":\"ON\"}\n"); });
+    EXPECT_TRUE(server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest()).is_object());
+    device->stopServing();
+    EXPECT_TRUE(server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 200ms).is_null());
+    EXPECT_TRUE(isConnected(device->id()));
+    EXPECT_FALSE(device->waitClosedByServer(200ms));
 }
 
 TEST_F(TcpServerTest, LineOverLimitClosesConnection) {

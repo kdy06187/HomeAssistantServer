@@ -158,7 +158,16 @@ TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) 
     EXPECT_LT(elapsed, 1500ms);
     EXPECT_NE(log.find("종료 메시지 응답 없음 또는 오류 — 45초 뒤 전원 차단"), std::string::npos) << log;
     EXPECT_EQ(silentAgent.readLine(100ms), kShutdownLine);  // 받기는 했다
-    EXPECT_TRUE(silentAgent.waitClosedByServer());          // 답이 없으니 서버가 그 연결을 닫았다
+    EXPECT_FALSE(silentAgent.waitClosedByServer(200ms));    // 한 번 무응답으로는 닫지 않는다
+    EXPECT_TRUE(switchA.lines().empty());
+
+    // 두 번째도 무응답이면 그때 닫는다
+    ::testing::internal::CaptureStderr();
+    sender->sendToPcAgent(kShutdownPayload);
+    log = ::testing::internal::GetCapturedStderr();
+    EXPECT_NE(log.find("종료 메시지 응답 없음 또는 오류"), std::string::npos) << log;
+    EXPECT_EQ(silentAgent.readLine(100ms), kShutdownLine);
+    EXPECT_TRUE(silentAgent.waitClosedByServer());
     EXPECT_TRUE(switchA.lines().empty());
 
     // 다시 붙은 에이전트가 오류로 답하는 경우

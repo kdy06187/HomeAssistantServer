@@ -258,8 +258,19 @@ std::optional<std::vector<std::string>> TcpConnection::request(
         break;
     }
 
+    if (gotAcceptable) consecutiveTimeouts_ = 0;
     if (lines.empty()) {
-        shutdown();
+        // 끊김·오류로 나왔다면 위에서 이미 닫혔다. 여기까지 열려 있으면 마감만 지난 단순 시간 초과다
+        if (!closed_) {
+            if (++consecutiveTimeouts_ >= kMaxConsecutiveTimeouts) {
+                std::cerr << "[TcpConnection] 응답 없음 " << consecutiveTimeouts_ << "회 연속, 연결을 닫습니다 (" << peerIp_ << ")"
+                          << std::endl;
+                shutdown();
+            } else {
+                std::cerr << "[TcpConnection] 응답 없음(" << consecutiveTimeouts_ << "/" << kMaxConsecutiveTimeouts
+                          << "), 연결 유지 (" << peerIp_ << ")" << std::endl;
+            }
+        }
         return std::nullopt;
     }
     return lines;

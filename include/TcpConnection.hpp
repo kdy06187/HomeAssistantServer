@@ -19,6 +19,9 @@ public:
     static constexpr std::size_t kMaxDrainBytes = kMaxLineBytes * 4;     // 유효 줄 뒤 더 읽는 입력
     static constexpr std::size_t kMaxLinesPerRequest = 64;
     static constexpr std::chrono::milliseconds kMaxDiscardTime{100};
+    // 줄 없이 마감만 지난 "단순 시간 초과"가 이 횟수만큼 이어져야 연결을 닫는다.
+    // 스위치 펌웨어는 서버가 닫으면 다시 접속하지 않으므로, 한 번 늦은 것으로는 끊지 않는다
+    static constexpr int kMaxConsecutiveTimeouts = 2;
 
     TcpConnection(int fd, std::string peerIp);
     ~TcpConnection();
@@ -28,7 +31,8 @@ public:
     // 요청 한 줄을 보내고 응답 줄을 받는다(같은 연결의 요청끼리는 ioMutex_로 한 쌍씩).
     // isAcceptable을 만족하는 줄이 올 때까지 timeout 안에서 기다리고, 그 시점에 이미 도착한 줄까지 함께 돌려준다.
     // 줄바꿈 없이 끝났어도 isAcceptable을 만족하면 한 줄로 본다.
-    // 실패(전송 실패·끊김·한 줄 상한 초과·완성된 줄 없이 시간 초과)면 nullopt
+    // 실패(전송 실패·끊김·한 줄 상한 초과·완성된 줄 없이 시간 초과)면 nullopt.
+    // 연결은 실패하면 닫지만, 단순 시간 초과만은 kMaxConsecutiveTimeouts번 이어질 때 닫는다
     std::optional<std::vector<std::string>> request(const std::string& line, std::chrono::milliseconds timeout,
                                                     const std::function<bool(const std::string&)>& isAcceptable);
 
@@ -58,5 +62,6 @@ private:
     std::string buffer_;
     // 첫 요청 전 버림인지(ioMutex_). 기기는 접속하자마자 상태 줄 하나를 먼저 보내므로 그 한 줄은 경고하지 않는다
     bool firstRequestPending_ = true;
+    int consecutiveTimeouts_ = 0;  // ioMutex_. 유효 응답을 받으면 0으로
     std::atomic<bool> closed_{false};
 };
