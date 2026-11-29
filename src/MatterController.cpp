@@ -119,7 +119,7 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
 }
 void MatterController::logChipToolDuration(const std::vector<std::string>& subcommand, const ProcessResult& result,
                                            std::chrono::steady_clock::duration elapsed) {
-    // 하위 명령 앞 두 단어(pairing ble-wifi 등)만 쓴다. 그 뒤 인자에는 비밀값이 있다
+    // 하위 명령 앞 두 단어(pairing code-wifi 등)만 쓴다. 그 뒤 인자에는 비밀값이 있다
     std::string name;
     for (std::size_t i = 0; i < subcommand.size() && i < 2; ++i) name += (i == 0 ? "" : " ") + subcommand[i];
     std::string ending;
@@ -301,14 +301,16 @@ Result<CommissionOutcome> MatterController::commissionDevice(uint64_t nodeId, co
     if (!setupPin.ok()) {
         return Result<CommissionOutcome>::failure(ErrorCode::CommissionFailed, "핀 코드 파싱 실패");
     }
+    // PIN은 인자로 넘기지 않지만 chip-tool이 출력에 찍을 수 있어 마스킹 목록에 넣는다
     const std::string pinText = std::to_string(*setupPin.value);
-   
-    // SSID와 비밀번호는 REST 입력이므로 셸을 거치지 않는다.
-    // str: 접두사는 hex:로 시작하는 값이 16진수로 디코딩되는 것을 막는다.
+
+    // code-wifi: chip-tool이 설정 코드(수동·QR)를 직접 해석하고, 그 안의 판별자로 BLE·LAN에서 기기를 찾는다.
+    // 수동 코드에는 짧은 판별자(4비트)만 있어 ble-wifi(긴 판별자 필수)로는 고정값 없이 찾을 수 없다.
+    // SSID와 비밀번호는 REST 입력이므로 셸을 거치지 않는다. str: 접두사는 hex:로 시작하는 값이 16진수로 디코딩되는 것을 막는다.
     const std::vector<std::string> pairingArgs = {
-        "pairing", "ble-wifi", std::to_string(nodeId),
+        "pairing", "code-wifi", std::to_string(nodeId),
         "str:" + wifiSsid, "str:" + wifiPassword,
-        pinText, "3830",
+        manualPincode,
         "--paa-trust-store-path", "../paa_certs/paa-root-certs"
     };
 

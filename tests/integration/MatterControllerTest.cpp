@@ -31,10 +31,11 @@ namespace {
 const std::string kChipTool = "/fake/chip-tool";
 const std::atomic<bool> kNotCancelled{false};
 const std::string kGoodCode = "34970112332";
+const std::string kGoodQrCode = "MT:Y.K9042C00KA0648G00";  // SDK 예제 QR(같은 PIN)
 constexpr uint32_t kGoodPin = 20202021;
 
 Result<uint32_t> fakePinParser(const std::string& code) {
-    if (code == kGoodCode) return Result<uint32_t>::success(kGoodPin);
+    if (code == kGoodCode || code == kGoodQrCode) return Result<uint32_t>::success(kGoodPin);
     return Result<uint32_t>::failure(ErrorCode::CommissionFailed, "bad code");
 }
 
@@ -174,7 +175,7 @@ TEST_F(MatterControllerTest, ReadEnergyForUnknownSerialRunsNothing) {
 // 모든 chip-tool 실행(제어·상태·전력 2종·페어링·시리얼·해제)이 같은 저장소 옵션으로 끝난다
 TEST_F(MatterControllerTest, EveryChipToolCallUsesStorageDirectory) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
         if (startsWith(sub, {"onoff", "read"})) return FakeChipToolOutput::ok("Data = true");
         if (startsWith(sub, {"electricalpowermeasurement"})) return FakeChipToolOutput::ok("ActivePower: 1500");
@@ -195,7 +196,7 @@ TEST_F(MatterControllerTest, EveryChipToolCallUsesStorageDirectory) {
         kinds.insert(call.args[1] + " " + call.args[2]);
     }
     EXPECT_EQ(kinds, (std::set<std::string>{"onoff on", "onoff off", "onoff read", "electricalpowermeasurement read",
-                                            "electricalenergymeasurement read", "pairing ble-wifi",
+                                            "electricalenergymeasurement read", "pairing code-wifi",
                                             "basicinformation read", "pairing unpair"}));
 }
 
@@ -222,7 +223,7 @@ TEST_F(MatterControllerTest, InitializeFailsWhenStoragePathIsAFile) {
 
 TEST_F(MatterControllerTest, CommissionPairsReadsSerialAndSavesMapping) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
         return FakeChipToolOutput::ok("");
     };
@@ -235,9 +236,11 @@ TEST_F(MatterControllerTest, CommissionPairsReadsSerialAndSavesMapping) {
     const auto& pairing = calls[0];
     const std::string nodeId = pairing.args[3];
     // 셸 없이 인자 하나씩: 공백이 든 SSID·비밀번호도 한 인자
-    EXPECT_EQ(pairing.args, (std::vector<std::string>{kChipTool, "pairing", "ble-wifi", nodeId, "str:home wifi", "str:p@ss w0rd",
-                                                      std::to_string(kGoodPin), "3830", "--paa-trust-store-path",
+    // 설정 코드를 그대로 넘기고(chip-tool이 해석), 고정 판별자·PIN 인자는 없다
+    EXPECT_EQ(pairing.args, (std::vector<std::string>{kChipTool, "pairing", "code-wifi", nodeId, "str:home wifi", "str:p@ss w0rd",
+                                                      kGoodCode, "--paa-trust-store-path",
                                                       "../paa_certs/paa-root-certs", "--storage-directory", storagePath_}));
+    EXPECT_EQ(std::find(pairing.args.begin(), pairing.args.end(), "3830"), pairing.args.end());
     EXPECT_EQ(pairing.timeout, MatterController::kPairingTimeout);
     EXPECT_NE(std::find(pairing.secretsToMask.begin(), pairing.secretsToMask.end(), "p@ss w0rd"), pairing.secretsToMask.end());
     EXPECT_NE(std::find(pairing.secretsToMask.begin(), pairing.secretsToMask.end(), kGoodCode), pairing.secretsToMask.end());
@@ -250,6 +253,41 @@ TEST_F(MatterControllerTest, CommissionPairsReadsSerialAndSavesMapping) {
     EXPECT_NE(readConfig().find("SN-NEW," + nodeId + "\n"), std::string::npos);
     EXPECT_TRUE(controller->sendCommand("SN-NEW", "ON"));
     EXPECT_EQ(runner.callsSnapshot().back().args[3], nodeId);
+}
+
+// QR 내용("MT:…")도 그대로 code-wifi로 넘기고, QR 원문·PIN을 마스킹한다
+TEST_F(MatterControllerTest, QrCodeIsPassedAsIsToCodeWifiAndMasked) {
+    runner.applyRealMasking = true;
+    runner.respond = [](const std::vector<std::string>& sub) {
+        if (startsWith(sub, {"pairing", "code-wifi"})) {
+            return FakeChipToolOutput::ok("payload " + kGoodQrCode + " pin " + std::to_string(kGoodPin) +
+                                          "\nDevice commissioning completed with success");
+        }
+        if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-QR");
+        return FakeChipToolOutput::ok("");
+    };
+    ::testing::internal::CaptureStdout();
+    ::testing::internal::CaptureStderr();
+    const auto outcome = controller->commission(CommissionRequest{"plug", kGoodQrCode, "ssid", "pw-123456"}, {}, kNotCancelled);
+    const std::string log = ::testing::internal::GetCapturedStdout() + ::testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(outcome.ok());
+    EXPECT_EQ(outcome.value->deviceId, "SN-QR");
+    const auto pairing = runner.callsSnapshot().at(0);
+    ASSERT_GE(pairing.args.size(), 7u);
+    EXPECT_EQ(pairing.args[2], "code-wifi");
+    EXPECT_EQ(pairing.args[6], kGoodQrCode);
+    EXPECT_NE(std::find(pairing.secretsToMask.begin(), pairing.secretsToMask.end(), kGoodQrCode), pairing.secretsToMask.end());
+    EXPECT_NE(std::find(pairing.secretsToMask.begin(), pairing.secretsToMask.end(), std::to_string(kGoodPin)), pairing.secretsToMask.end());
+    EXPECT_EQ(log.find(kGoodQrCode), std::string::npos) << log;
+    EXPECT_EQ(log.find(std::to_string(kGoodPin)), std::string::npos) << log;
+}
+
+// 해석되지 않는 코드는 chip-tool을 부르지 않고 COMMISSION_FAILED
+TEST_F(MatterControllerTest, UnparsableSetupCodeFailsWithoutRunningChipTool) {
+    const auto outcome = controller->commission(CommissionRequest{"plug", "MT:BROKEN", "ssid", "pw"}, {}, kNotCancelled);
+    ASSERT_FALSE(outcome.ok());
+    EXPECT_EQ(outcome.error.code, ErrorCode::CommissionFailed);
+    EXPECT_TRUE(runner.callsSnapshot().empty());
 }
 
 // ---- 13a-1 마스킹 목록·실패 로그 ----
@@ -302,7 +340,7 @@ TEST_F(MatterControllerTest, FailureLogKeepsOnlyLastFourKiB) {
 // 페어링·시리얼 읽기는 걸린 시간을 남기고, 제어 명령은 남기지 않는다. 로그에 인자(비밀값)는 없다
 TEST_F(MatterControllerTest, SlowCommandsLogDurationWithoutArguments) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
         return FakeChipToolOutput::ok("");
     };
@@ -310,7 +348,7 @@ TEST_F(MatterControllerTest, SlowCommandsLogDurationWithoutArguments) {
     ASSERT_TRUE(controller->commission(CommissionRequest{"plug", kGoodCode, "home wifi", "password1"}, {}, kNotCancelled).ok());
     controller->sendCommand("SN-1", "ON");
     const std::string log = testing::internal::GetCapturedStdout();
-    EXPECT_NE(log.find("chip-tool pairing ble-wifi 끝: 종료 코드 0, 걸린 시간 "), std::string::npos) << log;
+    EXPECT_NE(log.find("chip-tool pairing code-wifi 끝: 종료 코드 0, 걸린 시간 "), std::string::npos) << log;
     EXPECT_NE(log.find("chip-tool basicinformation read 끝: 종료 코드 0"), std::string::npos) << log;
     EXPECT_EQ(log.find("chip-tool onoff"), std::string::npos) << log;
     EXPECT_EQ(log.find("password1"), std::string::npos);
@@ -325,7 +363,7 @@ TEST_F(MatterControllerTest, StaleRegistrationFileLineDoesNotSkipPairing) {
         for (uint64_t node = now; node < now + 120; ++node) out << "SN-STALE-" << node << "," << node << "\n";
     }
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
         return FakeChipToolOutput::ok("");
     };
@@ -334,7 +372,7 @@ TEST_F(MatterControllerTest, StaleRegistrationFileLineDoesNotSkipPairing) {
     EXPECT_EQ(outcome.value->deviceId, "SN-NEW");
     const auto calls = subcommands();
     ASSERT_FALSE(calls.empty());
-    EXPECT_TRUE(startsWith(calls[0], {"pairing", "ble-wifi"}));
+    EXPECT_TRUE(startsWith(calls[0], {"pairing", "code-wifi"}));
 }
 
 // ---- 13a-3 취소 플래그 ----
@@ -360,7 +398,7 @@ TEST_F(MatterControllerTest, PairingCancelledByRunnerIsCancelledWithoutSerialRea
 TEST_F(MatterControllerTest, CancelAfterPairingSkipsSerialReadAndMapping) {
     std::atomic<bool> cancelled{false};
     runner.respond = [&](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) {
+        if (startsWith(sub, {"pairing", "code-wifi"})) {
             cancelled = true;
             return FakeChipToolOutput::ok("Device commissioning completed with success");
         }
@@ -380,7 +418,7 @@ TEST_F(MatterControllerTest, CancelAfterPairingSkipsSerialReadAndMapping) {
 TEST_F(MatterControllerTest, ShortSecretsDoNotBreakSuccessTextUnderRealMasking) {
     runner.applyRealMasking = true;
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
         return FakeChipToolOutput::ok("");
     };
@@ -408,7 +446,7 @@ TEST_F(MatterControllerTest, FourKiBLogBoundaryLeavesNoSecretFragmentUnderRealMa
 // P2: 페어링 뒤 시리얼 읽기가 종료로 끊기면 UNKNOWN_SERIAL로 등록하지 않고 취소, 매핑·파일 불변
 TEST_F(MatterControllerTest, SerialReadCancelledByShutdownRegistersNothing) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         return ProcessResult{143, "", false, true, false};  // 시리얼 읽기가 cancelAll로 끊김
     };
     const auto before = readConfig();
@@ -425,7 +463,7 @@ TEST_F(MatterControllerTest, SerialReadCancelledByShutdownRegistersNothing) {
 TEST_F(MatterControllerTest, CancelFlagDuringSerialReadRegistersNothing) {
     std::atomic<bool> cancelled{false};
     runner.respond = [&](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         cancelled = true;
         return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
     };
@@ -469,7 +507,7 @@ TEST_F(MatterControllerTest, ConcurrentCommissionsGetDistinctNodeIds) {
     std::mutex seenMutex;
     std::vector<std::string> pairingNodeIds;
     runner.respond = [&](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) {
+        if (startsWith(sub, {"pairing", "code-wifi"})) {
             {
                 std::lock_guard<std::mutex> lock(seenMutex);
                 pairingNodeIds.push_back(sub[2]);
@@ -570,7 +608,7 @@ TEST_F(MatterControllerTest, RunnerIsCalledWithoutHoldingControllerLocks) {
 TEST_F(MatterControllerTest, ConcurrentControlReadEnergyCommissionAndUnpairAreRaceFree) {
     DeadlockWatchdog watchdog(std::chrono::seconds(60));
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-" + sub[3]);
         if (startsWith(sub, {"electricalpowermeasurement"})) return FakeChipToolOutput::ok("ActivePower: 10");
         if (startsWith(sub, {"electricalenergymeasurement"})) return FakeChipToolOutput::ok("Energy: 20");
@@ -628,7 +666,7 @@ TEST_F(MatterControllerTest, ChipToolRunsOneAtATimeUnderConcurrentCalls) {
     DeadlockWatchdog watchdog(std::chrono::seconds(60));
     runner.respond = [](const std::vector<std::string>& sub) {
         std::this_thread::sleep_for(2ms);  // 겹칠 틈을 만든다
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-" + sub[3]);
         if (startsWith(sub, {"onoff", "read"})) return FakeChipToolOutput::ok("Data = true");
         return FakeChipToolOutput::ok("");
@@ -655,7 +693,7 @@ TEST_F(MatterControllerTest, ShortCommandGivesUpAfterWaitLimitWhilePairingRunsWi
     std::promise<void> releasePairing;
     std::shared_future<void> pairingReleased = releasePairing.get_future().share();
     runner.respond = [pairingReleased](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) {
+        if (startsWith(sub, {"pairing", "code-wifi"})) {
             pairingReleased.wait();
             return FakeChipToolOutput::ok("Device commissioning completed with success");
         }
@@ -691,7 +729,7 @@ TEST_F(MatterControllerTest, ShortCommandGivesUpAfterWaitLimitWhilePairingRunsWi
 
 TEST_F(MatterControllerTest, PairingTimeoutWithSuccessTextIsFailureAndSavesNothing) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return ProcessResult{128 + 15, "Device commissioning completed with success", true, false, false};
+        if (startsWith(sub, {"pairing", "code-wifi"})) return ProcessResult{128 + 15, "Device commissioning completed with success", true, false, false};
         return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
     };
     EXPECT_FALSE(controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled).ok());
@@ -709,7 +747,7 @@ TEST_F(MatterControllerTest, UnknownSerialControlAndStateRunNothing) {
 // 등록 파일 쓰기는 같은 시리얼 줄을 하나로 바꾸고, 임시 파일을 남기지 않는다
 TEST_F(MatterControllerTest, RegistrationWriteReplacesSameSerialAndLeavesNoTempFile) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         return FakeChipToolOutput::ok("SerialNumber: SN-1");  // 이미 101로 등록된 시리얼이 다시 페어링됨
     };
     const auto outcome = controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled);
@@ -725,7 +763,7 @@ TEST_F(MatterControllerTest, RegistrationWriteReplacesSameSerialAndLeavesNoTempF
 
 namespace {
 ProcessResult pairAs(const std::vector<std::string>& sub, const std::string& serial) {
-    if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+    if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
     if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: " + serial);
     return FakeChipToolOutput::ok("");
 }
@@ -769,7 +807,7 @@ TEST_F(MatterControllerTest, DeclinedCommissionUnpairsOnlyNewNodeAndKeepsExistin
 // Q1: 페어링 시간 초과는 E8 COMMISSION_TIMEOUT으로 나가도록 CommissionTimeout
 TEST_F(MatterControllerTest, PairingTimeoutIsCommissionTimeout) {
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return ProcessResult{128 + 15, "partial output", true, false, false};
+        if (startsWith(sub, {"pairing", "code-wifi"})) return ProcessResult{128 + 15, "partial output", true, false, false};
         return FakeChipToolOutput::ok("");
     };
     const auto outcome = controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled);
@@ -870,7 +908,7 @@ TEST_F(MatterControllerTest, DatabaseFailureAfterPairingCleansUpMatterRegistrati
     DeviceManager manager(database, deviceDrivers, scheduler, clock);
     manager.registerDriver(ProtocolType::MATTER, controller.get());
     runner.respond = [](const std::vector<std::string>& sub) {
-        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"pairing", "code-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
         if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
         return FakeChipToolOutput::ok("");
     };

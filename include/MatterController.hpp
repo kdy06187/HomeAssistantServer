@@ -16,7 +16,7 @@
 class MatterController : public ProtocolDriver {
 public:
     // chip-tool은 모두 runner로 실행한다(셸 없음). runner는 이 객체보다 오래 살아야 한다.
-    // parseSetupPin: 설정 코드 → PIN(실제는 parseManualSetupPin, 테스트는 가짜). 경로는 build/ 기준 기본값
+    // parseSetupPin: 설정 코드 → PIN(실제는 ::parseSetupPin, 테스트는 가짜). 코드 검증·PIN 마스킹용. 경로는 build/ 기준 기본값
     // storageDirectory: chip-tool 저장소(fabric 키·KVS). 기본값 /tmp는 tmpfs라 재부팅하면 페어링이 사라지므로
     // 영구 폴더를 모든 chip-tool 실행에 --storage-directory로 넘긴다. Initialize가 0700으로 만든다
     MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin,

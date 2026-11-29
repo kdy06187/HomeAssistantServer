@@ -104,7 +104,7 @@ int main() {
     ProcNetArpResolver macResolver;  // 접속 IP → MAC(기기 ID)
     TCPDriver tcpDriver(macResolver, *pcAgentId.value);
     ProcessChipToolRunner chipToolRunner;  // chip-tool을 셸 없이 실행한다
-    MatterController matterController(chipToolRunner, parseManualSetupPin);
+    MatterController matterController(chipToolRunner, parseSetupPin);
     DelayedCommandScheduler scheduler(clock);
     DeviceManager manager(database, deviceDrivers, scheduler, clock);
     // 예외·조기 return으로 나가도 만기 작업이 해제된 드라이버를 쓰기 전에 스케줄러 스레드를 멈춘다
