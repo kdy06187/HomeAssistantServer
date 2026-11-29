@@ -44,9 +44,16 @@ namespace RequestValidation {
     constexpr int kMaxHistoryRangeDays = 366;
     constexpr int kMinHistoryYear = 2000;
     constexpr int kMaxHistoryYear = 2100;
+    constexpr size_t kMaxBodyDeviceIdBytes = 64;
+    constexpr size_t kMaxDriverTypes = 3;          // 드라이버 종류 수(1~3), 중복 불가
+    constexpr size_t kMaxMatterPayloadBytes = 256; // "MT:" 포함
 
     // [A-Za-z0-9_-]{1,64}
     bool isValidDeviceId(const std::string& deviceId);
+
+    // E2·E4 본문의 deviceId: 1~64바이트만 본다. 문자 종류는 검사하지 않는다 —
+    // 1차 ID ARD_<IP>(점 포함)를 전환일에 E4로 지워야 하기 때문이다
+    bool isValidBodyDeviceId(const std::string& deviceId);
 
     // 점으로 구분한 IPv4 문자열(예 192.168.0.5)인지
     bool isValidIpv4Address(const std::string& text);

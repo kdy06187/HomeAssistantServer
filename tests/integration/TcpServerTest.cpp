@@ -148,6 +148,19 @@ TEST_F(TcpServerTest, GarbageOnlyResponseFailsButKeepsConnection) {
     EXPECT_TRUE(isConnected(device->id()));
 }
 
+// 기기가 보낸 깨진 줄은 제어문자(ESC·CR)를 ?로 바꿔 로그에 남긴다(가짜 로그 줄·화면 조작 방지)
+TEST_F(TcpServerTest, GarbageDeviceLineIsSanitizedInLog) {
+    auto device = connect(2);
+    device->serveInBackground([](const std::string&) { return std::string("\x1b[31mhello\r[TCPDriver] fake\n"); });
+    ::testing::internal::CaptureStderr();
+    const json result = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 300ms);
+    const std::string log = ::testing::internal::GetCapturedStderr();
+    device->stopServing();
+    EXPECT_TRUE(result.is_null());
+    EXPECT_NE(log.find("JSON 파싱 에러 (응답: ?[31mhello?[TCPDriver] fake)"), std::string::npos) << log;
+    EXPECT_EQ(log.find('\x1b'), std::string::npos);
+}
+
 // 요청 전에 와 있던 데이터(늦게 도착한 이전 응답)를 이번 요청의 답으로 쓰지 않는다
 TEST_F(TcpServerTest, StaleInputBeforeRequestIsDiscarded) {
     auto device = connect(2);

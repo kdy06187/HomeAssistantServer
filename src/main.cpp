@@ -122,11 +122,12 @@ int main() {
     // (한쪽에만 등록하면 커미셔닝 확정 훅이 조용히 빠진다)
     const std::unordered_map<ProtocolType, ProtocolDriver*> protocolDrivers{
         {ProtocolType::TCP_DIY, &tcpDriver}, {ProtocolType::MATTER, &matterController}};
-    if (matterController.Initialize()) {
-        std::cout << "[Main] MatterController 초기화 및 스레드 구동 성공!" << std::endl;
-    } else {
-        std::cerr << "[Main] MatterController 초기화 실패!" << std::endl;
+    // chip-tool 저장소(fabric 키)를 소유자 전용 폴더로 만들지 못하면 DB·토큰·포트 실패처럼 시작하지 않는다
+    if (!matterController.Initialize()) {
+        std::cerr << "❌ chip-tool 저장소 준비 실패. 서버를 시작하지 않습니다." << std::endl;
+        return 1;
     }
+    std::cout << "[Main] MatterController 초기화 및 스레드 구동 성공!" << std::endl;
     // 어떤 프로토콜의 기기든 PC 종료 메시지는 TCP 드라이버(에이전트 연결)로 보낸다
     deviceDrivers.registerDriver(DriverType::PC_DRIVER, [&tcpDriver]() {
         return std::make_shared<PCDriver>(&tcpDriver);

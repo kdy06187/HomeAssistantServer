@@ -1,5 +1,6 @@
 #include "TcpMessageSender.hpp"
 #include "MacResolver.hpp"
+#include "RequestValidation.hpp"
 #include "TcpProtocol.hpp"
 #include "TcpServer.hpp"
 #include <iostream>
@@ -15,7 +16,7 @@ Status TcpMessageSender::sendTo(const std::string& deviceId, const std::string& 
     }
     const json response = server_.sendAndReceive(deviceId, request);
     if (response.is_null()) {
-        std::cerr << "[TCPDriver] 명령 전송 실패 (기기 오프라인): " << deviceId << std::endl;
+        std::cerr << "[TCPDriver] 명령 전송 실패 (기기 오프라인): " << RequestValidation::sanitizeForLog(deviceId) << std::endl;
         return Status::failure(ErrorCode::DeviceUnreachable, "기기 응답 없음");
     }
     // 응답 패킷의 "status"가 "success"인지 확인(필드 형이 달라도 예외 없이 실패)
@@ -24,7 +25,7 @@ Status TcpMessageSender::sendTo(const std::string& deviceId, const std::string& 
         std::cout << "[TCPDriver] 명령 전송 성공: " << deviceId << std::endl;
         return Status::success();
     }
-    std::cerr << "[TCPDriver] 기기에서 에러 반환: " << errorMessage << std::endl;
+    std::cerr << "[TCPDriver] 기기에서 에러 반환: " << RequestValidation::sanitizeForLog(errorMessage) << std::endl;
     return Status::failure(ErrorCode::DeviceUnreachable, "기기 오류 응답");
 }
 

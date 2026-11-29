@@ -405,6 +405,21 @@ TEST_F(HttpServerTest, E2UnregisteredDeviceReturns404) {
     EXPECT_EQ(json::parse(response->body), json::parse(kDeviceNotFoundBody));
 }
 
+// 본문 deviceId는 1~64바이트. 넘으면 400(기기를 찾지 않는다)
+TEST_F(HttpServerTest, E2AndE4DeviceIdOver64BytesReturns400) {
+    const std::string longId(65, 'a');
+    for (const char* path : {"/api/control", "/api/devices/delete"}) {
+        const std::string body = std::string(R"({"deviceId":")") + longId + R"(","command":"ON"})";
+        auto response = post(path, body);
+        ASSERT_TRUE(response) << path;
+        EXPECT_EQ(response->status, 400) << path;
+        EXPECT_EQ(json::parse(response->body), json::parse(kInvalidRequestBody)) << path;
+    }
+    auto atLimit = post("/api/control", std::string(R"({"deviceId":")") + std::string(64, 'a') + R"(","command":"ON"})");
+    ASSERT_TRUE(atLimit);
+    EXPECT_EQ(atLimit->status, 404);  // 64바이트는 통과해 "없는 기기"
+}
+
 TEST_F(HttpServerTest, E2UnreachableDeviceReturns502) {
     addDevice(ProtocolType::TCP_DIY, "FAKE_1", "lamp");
     tcpFake.sendCommandResult = false;
@@ -770,6 +785,16 @@ TEST_F(HttpServerLogTest, UnhandledExceptionMessageIsSanitizedInLog) {
     const auto close = log.find(")\n", open);
     ASSERT_NE(close, std::string::npos) << log;
     EXPECT_LE(close - open - 1, 200u);
+}
+
+// E2의 없는 기기 ID(외부 입력)에 줄바꿈이 있어도 가짜 로그 줄을 만들지 못한다
+TEST_F(HttpServerLogTest, UnknownDeviceIdInControlIsSanitizedInLog) {
+    auto response = post("/api/control", R"({"deviceId":"NOPE\n[DeviceManager] fake line","command":"ON"})");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 404);
+    const std::string log = capture.text();
+    EXPECT_NE(log.find("기기를 찾을 수 없습니다 (NOPE?[DeviceManager] fake line)"), std::string::npos) << log;
+    EXPECT_EQ(log.find("\n[DeviceManager] fake line"), std::string::npos) << log;
 }
 
 TEST_F(HttpServerLogTest, E3ResponsesNeverLogRequestSecrets) {

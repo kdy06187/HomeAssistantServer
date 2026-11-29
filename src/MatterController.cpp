@@ -260,7 +260,8 @@ bool MatterController::writeRegistrationLinesLocked(const std::vector<std::strin
     std::string content;
     for (const auto& line : lines) content += line + "\n";
 
-    const int fd = ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    // umask(077)에 기대지 않고 소유자 전용으로 만든다(시리얼↔노드 매핑)
+    const int fd = ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) {
         std::cerr << "[MatterController] 등록 파일 임시본 열기 실패: " << std::strerror(errno) << std::endl;
         return false;
@@ -476,7 +477,7 @@ std::string MatterController::readDeviceState(const std::string& rawDeviceId, bo
     // 기기가 현재 페어링 중이면 즉시 스킵
     if (isPairing(nodeId)) {
         std::cout << "[MatterController] 기기(" << nodeId << ") 페어링 중. 헬스체크 스킵." << std::endl;
-        return "PAIRING";
+        return "UNKNOWN";  // 상태를 모름(계약 상태 값은 ON·OFF·OFFLINE·UNKNOWN뿐)
     }
 
     // 자동 헬스체크인데 기기가 오프라인 명부에 있다면 쉘 명령 실행 스킵
@@ -496,7 +497,7 @@ std::string MatterController::readDeviceState(const std::string& rawDeviceId, bo
         if (onOffState) return *onOffState;
     }catch(const std::exception& e){
         std::cerr << "[MatterController] 상태 읽기 실패: " << e.what() << std::endl;
-        return "ERROR";
+        return "UNKNOWN";
     }
     return "UNKNOWN";
 }

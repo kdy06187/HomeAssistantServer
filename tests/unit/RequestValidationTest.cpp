@@ -167,6 +167,8 @@ TEST(ParseCommission, MatterPayloadFormats) {
     EXPECT_FALSE(accepts("MT:abc"));                             // 소문자
     EXPECT_FALSE(accepts("MT:AB CD"));
     EXPECT_FALSE(accepts(""));
+    EXPECT_TRUE(accepts("MT:" + std::string(253, 'A')));         // 256바이트
+    EXPECT_FALSE(accepts("MT:" + std::string(254, 'A')));        // 257바이트
 }
 
 TEST(ParseCommission, TcpPayloadIsIpv4OrEmpty) {
@@ -239,6 +241,25 @@ TEST(ParseCommission, DriverTypesMustBeOneToThree) {
         body["driverTypes"] = bad;
         EXPECT_FALSE(parseCommission(body).ok()) << bad.dump();
     }
+}
+
+// 최대 3개, 중복 불가(상한이 없으면 한 요청으로 드라이버 수천 개가 붙는다)
+TEST(ParseCommission, DriverTypesAreAtMostThreeAndUnique) {
+    json body = validMatter();
+    body["driverTypes"] = json::array({3, 1});
+    EXPECT_TRUE(parseCommission(body).ok());
+    for (const json& bad : {json::array({1, 1}), json::array({1, 2, 3, 1}), json::array({1, 2, 1}),
+                            json(std::vector<int>(5000, 1))}) {
+        body["driverTypes"] = bad;
+        EXPECT_FALSE(parseCommission(body).ok()) << bad.size();
+    }
+}
+
+TEST(BodyDeviceId, OnlyLengthIsChecked) {
+    EXPECT_TRUE(RequestValidation::isValidBodyDeviceId("ARD_192.168.219.105"));  // 1차 ID(점 포함)도 지울 수 있어야 한다
+    EXPECT_TRUE(RequestValidation::isValidBodyDeviceId(std::string(64, 'a')));
+    EXPECT_FALSE(RequestValidation::isValidBodyDeviceId(std::string(65, 'a')));
+    EXPECT_FALSE(RequestValidation::isValidBodyDeviceId(""));
 }
 
 // ---- parseHistoryQuery ----

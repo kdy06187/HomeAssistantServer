@@ -134,7 +134,7 @@ CommandResult DeviceManager::executeCommand(std::string id, std::string command)
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = devices_.find(id);
         if(it == devices_.end()){
-            std::cerr << "[DeviceManager] 에러 : 기기를 찾을 수 없습니다 (" << id << ")" << std::endl;
+            std::cerr << "[DeviceManager] 에러 : 기기를 찾을 수 없습니다 (" << RequestValidation::sanitizeForLog(id) << ")" << std::endl;
             return CommandResult{CommandOutcome::Failed, Error{ErrorCode::DeviceNotFound, "device not found"}, "UNKNOWN", 0};
         }
         targetDevice = it->second;
@@ -239,6 +239,14 @@ Result<RegisterOutcome> DeviceManager::registerCommissioned(ProtocolType type, c
         std::cerr << "[DeviceManager] 커미셔닝 결과에 기기 ID가 없어 등록하지 않습니다" << std::endl;
         finalizeQuietly(driver, outcome, false);
         return Result<RegisterOutcome>::failure(ErrorCode::CommissionFailed, "empty device id");
+    }
+    // 기기가 알려 준 ID(Matter 시리얼)도 외부 입력이다. 경로 형식 밖이면 E5~E7에서 영영 404가 되고,
+    // 쉼표는 등록 파일 줄을 깨며, TCP_ 모양은 TCP 기기 ID와 겹친다
+    const bool tcpShapedMatterId = type == ProtocolType::MATTER && id.rfind("TCP_", 0) == 0;
+    if (!RequestValidation::isValidDeviceId(id) || tcpShapedMatterId) {
+        std::cerr << "[DeviceManager] 커미셔닝 결과의 기기 ID 형식이 맞지 않아 등록하지 않습니다 (" << safeId << ")" << std::endl;
+        finalizeQuietly(driver, outcome, false);
+        return Result<RegisterOutcome>::failure(ErrorCode::CommissionFailed, "invalid device id");
     }
 
     // 같은 ID의 삭제(늦은 unpair 포함)가 끝난 뒤에 판정·저장·확정 훅·공개까지 한 번에 한다
@@ -369,6 +377,9 @@ bool DeviceManager::unpairQuietly(ProtocolDriver* protocolDriver, const std::str
         std::cerr << "[DeviceManager] 경고 : 드라이버 해제 실패, 기기는 숨김 처리됨 (" << id << ")" << std::endl;
     } catch (const std::exception& e) {
         std::cerr << "[DeviceManager] 경고 : 드라이버 해제 중 예외, 기기는 숨김 처리됨 (" << id << ": " << e.what() << ")" << std::endl;
+    } catch (...) {
+        // 숨김은 끝났으므로 E4가 500("삭제 안 됨")으로 답하지 않게 여기서 막는다
+        std::cerr << "[DeviceManager] 경고 : 드라이버 해제 중 알 수 없는 예외, 기기는 숨김 처리됨 (" << id << ")" << std::endl;
     }
     return false;
 }
@@ -391,7 +402,9 @@ Result<std::string> DeviceManager::refreshState(const std::string& id, bool isMa
     if (isShuttingDown_ && (realState == "OFFLINE" || realState == "UNKNOWN")) {
         return Result<std::string>::failure(ErrorCode::Cancelled, "server shutting down");
     }
-    if (realState != "UNKNOWN") updateDeviceState(id, realState);
+    // 계약 상태 값(ON·OFF·OFFLINE·UNKNOWN) 밖의 문자열은 저장·노출하지 않는다. 어떤 드라이버가 무엇을 돌려줘도 여기서 막힌다
+    if (realState != "ON" && realState != "OFF" && realState != "OFFLINE") return Result<std::string>::success("UNKNOWN");
+    updateDeviceState(id, realState);
     return Result<std::string>::success(std::move(realState));
 }
 

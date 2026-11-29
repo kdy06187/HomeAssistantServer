@@ -172,7 +172,7 @@ TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) 
 
     // 다시 붙은 에이전트가 오류로 답하는 경우
     FakeDevice errorAgent(server->boundPort(), kAgent);
-    errorAgent.serveInBackground([](const std::string&) { return std::string("{\"status\":\"error\",\"message\":\"busy\"}\n"); });
+    errorAgent.serveInBackground([](const std::string&) { return std::string("{\"status\":\"error\",\"message\":\"busy\\n[TCPDriver] fake\"}\n"); });
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     while (!isConnected(FakeMacResolver::loopbackId(kAgent)) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(5ms);
@@ -181,7 +181,9 @@ TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) 
     sender->sendToPcAgent(kShutdownPayload);
     log = ::testing::internal::GetCapturedStderr();
     errorAgent.stopServing();
-    EXPECT_NE(log.find("기기에서 에러 반환: busy"), std::string::npos) << log;
+    // 기기가 준 오류 문구도 외부 입력이라 정제한다: 줄바꿈이 새 로그 줄을 만들지 않는다
+    EXPECT_NE(log.find("기기에서 에러 반환: busy?[TCPDriver] fake"), std::string::npos) << log;
+    EXPECT_EQ(log.find("\n[TCPDriver] fake"), std::string::npos) << log;
     EXPECT_NE(log.find("종료 메시지 응답 없음 또는 오류"), std::string::npos);
     EXPECT_TRUE(switchA.lines().empty());
 }

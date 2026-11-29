@@ -415,7 +415,7 @@ json TcpServer::sendAndReceive(const std::string& deviceId, const json& request,
     for (const auto& line : *lines) {
         json parsed = parseObjectOrDiscarded(line);
         if (parsed.is_discarded()) {
-            std::cerr << "[TCPDriver] JSON 파싱 에러 (응답: " << line << ")" << std::endl;
+            std::cerr << "[TCPDriver] JSON 파싱 에러 (응답: " << RequestValidation::sanitizeForLog(line) << ")" << std::endl;
             continue;
         }
         lastValidJson = std::move(parsed);

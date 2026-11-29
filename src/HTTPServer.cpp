@@ -384,7 +384,7 @@ ApiResponse HTTPServer::handleControlDevice(const std::string& requestBody){
     const auto body = parseJsonObject(requestBody);
     const auto deviceId = body ? readStringField(*body, "deviceId") : std::nullopt;
     const auto command = body ? readStringField(*body, "command") : std::nullopt;
-    if (!deviceId || !command) return ApiResponse::error(ErrorCode::InvalidRequest);
+    if (!deviceId || !command || !RequestValidation::isValidBodyDeviceId(*deviceId)) return ApiResponse::error(ErrorCode::InvalidRequest);
     if (!isAllowedControlCommand(*command)) {
         std::cerr << "[HTTPServer] 허용되지 않은 명령 거부: " << RequestValidation::sanitizeForLog(*deviceId) << std::endl;
         return ApiResponse::error(ErrorCode::InvalidRequest);
@@ -449,7 +449,7 @@ ApiResponse HTTPServer::handleGetCommissionJob(const httplib::Request& request) 
 ApiResponse HTTPServer::handleDeleteDevice(const std::string& requestBody) {
     const auto body = parseJsonObject(requestBody);
     const auto deviceId = body ? readStringField(*body, "deviceId") : std::nullopt;
-    if (!deviceId) return ApiResponse::error(ErrorCode::InvalidRequest);
+    if (!deviceId || !RequestValidation::isValidBodyDeviceId(*deviceId)) return ApiResponse::error(ErrorCode::InvalidRequest);
     std::cout << "[HTTPServer] 기기 삭제(POST) 요청: 기기 " << RequestValidation::sanitizeForLog(*deviceId) << std::endl;
 
     const auto outcome = mDeviceManager.removeDevice(*deviceId);

@@ -1,4 +1,5 @@
 #include "RequestValidation.hpp"
+#include <algorithm>
 #include "EnergyAggregation.hpp"
 #include <arpa/inet.h>
 #include <cerrno>
@@ -84,6 +85,7 @@ bool isAllDigits(const std::string& text) {
 bool isValidMatterPayload(const std::string& payload) {
     if (isAllDigits(payload)) return payload.size() == 11 || payload.size() == 21;
     if (payload.rfind("MT:", 0) != 0 || payload.size() == 3) return false;
+    if (payload.size() > RequestValidation::kMaxMatterPayloadBytes) return false;
     for (size_t i = 3; i < payload.size(); ++i) {
         const char c = payload[i];
         const bool allowed = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-';
@@ -113,14 +115,17 @@ std::optional<ProtocolType> parseProtocolType(const std::string& text) {
     return std::nullopt;
 }
 
-// driverTypes 원소는 1~3만 허용한다(0은 보내지 않는 값)
+// driverTypes 원소는 1~3만, 최대 3개, 중복 없이 허용한다(0은 보내지 않는 값).
+// 상한이 없으면 [1,1,1,…] 한 요청으로 PC 드라이버가 수천 개 붙어 OFF 한 번이 종료 메시지를 수천 번 보낸다
 bool parseDriverTypes(const nlohmann::json& value, std::vector<DriverType>& out) {
-    if (!value.is_array()) return false;
+    if (!value.is_array() || value.size() > RequestValidation::kMaxDriverTypes) return false;
     for (const auto& item : value) {
         if (!item.is_number_integer()) return false;
         const auto number = item.get<int64_t>();
         if (number < 1 || number > 3) return false;
-        out.push_back(static_cast<DriverType>(number));
+        const auto type = static_cast<DriverType>(number);
+        if (std::find(out.begin(), out.end(), type) != out.end()) return false;
+        out.push_back(type);
     }
     return true;
 }
@@ -168,6 +173,10 @@ std::optional<int64_t> parseLimitNumber(const std::string& text) {
 }
 
 }  // namespace
+
+bool RequestValidation::isValidBodyDeviceId(const std::string& deviceId) {
+    return !deviceId.empty() && deviceId.size() <= kMaxBodyDeviceIdBytes;
+}
 
 bool RequestValidation::isValidDeviceId(const std::string& deviceId) {
     if (deviceId.empty() || deviceId.size() > 64) return false;

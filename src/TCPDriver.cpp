@@ -184,7 +184,12 @@ void TCPDriver::sendWifiConfigOverBle(const CommissionRequest& request, const st
         }
         throw;
     }
-    target_device.disconnect();
+    // 설정은 이미 보냈다. 기기가 받자마자 BLE를 먼저 끊으면 해제가 예외를 던질 수 있는데, 그것으로 등록을 실패시키지 않는다
+    try {
+        target_device.disconnect();
+    } catch (const std::exception& e) {
+        std::cerr << "[TCPDriver] BLE 연결 해제 실패(설정 전송은 완료): " << RequestValidation::sanitizeForLog(e.what()) << std::endl;
+    }
 }
 
 bool TCPDriver::startServer(int port, const std::string& bindAddress){

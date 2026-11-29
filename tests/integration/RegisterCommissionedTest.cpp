@@ -317,3 +317,54 @@ TEST_F(RegisterCommissionedTest, RemovingUnknownIdDoesNotWaitForRegistrationLock
     registrar.join();
     EXPECT_EQ(manager.activeDeviceIds().count("SN-NEW"), 1u);
 }
+
+// ---- 14b-4 ----
+
+// 기기가 알려 준 ID도 경로 형식([A-Za-z0-9_-]{1,64})이어야 하고, Matter가 TCP_ 모양 ID를 쓰면 안 된다
+TEST_F(RegisterCommissionedTest, MalformedOrTcpShapedMatterIdIsRejectedAndNewNodeReleased) {
+    const std::vector<std::string> badIds = {"A,B", "a/b", std::string(65, 'x'), "TCP_A1B2C3D4E5F6", "bad\nid"};
+    for (const auto& id : badIds) {
+        const auto registered = registerPlug(id);
+        ASSERT_FALSE(registered.ok()) << id;
+        EXPECT_EQ(registered.error.code, ErrorCode::CommissionFailed) << id;
+        EXPECT_EQ(database.findDevice(id).value->kind, DeviceRecordState::Kind::None) << id;
+    }
+    EXPECT_TRUE(manager.activeDeviceIds().empty());
+    const auto outcomes = finalized();
+    ASSERT_EQ(outcomes.size(), badIds.size());
+    for (const auto& [id, accepted] : outcomes) EXPECT_FALSE(accepted) << id;
+}
+
+// TCP 기기는 TCP_ ID가 정상이다
+TEST_F(RegisterCommissionedTest, TcpDeviceKeepsTcpPrefixedId) {
+    FakeProtocolDriver tcpFake;
+    manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
+    const auto registered = manager.registerCommissioned(ProtocolType::TCP_DIY, CommissionOutcome{"TCP_A1B2C3D4E5F6"}, "switch", {});
+    ASSERT_TRUE(registered.ok());
+}
+
+// 드라이버 해제가 std::exception이 아닌 것을 던져도 숨김은 끝났으므로 성공 + unpaired:false
+TEST_F(RegisterCommissionedTest, NonStandardExceptionFromUnpairStillCompletesHiding) {
+    ASSERT_TRUE(registerPlug("SN-1").ok());
+    matterFake.onUnpair = [] { throw 42; };
+    const auto removed = manager.removeDevice("SN-1");
+    ASSERT_TRUE(removed.ok());
+    EXPECT_FALSE(removed.value->unpaired);
+    EXPECT_EQ(manager.activeDeviceIds().count("SN-1"), 0u);
+}
+
+// 계약 상태 값(ON·OFF·OFFLINE·UNKNOWN) 밖의 문자열은 UNKNOWN으로 답하고 저장된 상태를 바꾸지 않는다
+TEST_F(RegisterCommissionedTest, NonContractStateIsReportedAsUnknownAndNotStored) {
+    ASSERT_TRUE(registerPlug("SN-1").ok());
+    matterFake.stateToReturn = "ON";
+    ASSERT_EQ(*manager.refreshState("SN-1", true).value, "ON");
+    for (const std::string bad : {"ERROR", "PAIRING", "weird"}) {
+        matterFake.stateToReturn = bad;
+        const auto state = manager.refreshState("SN-1", true);
+        ASSERT_TRUE(state.ok());
+        EXPECT_EQ(*state.value, "UNKNOWN") << bad;
+        Device stored;
+        ASSERT_TRUE(manager.getDevice("SN-1", stored));
+        EXPECT_EQ(stored.state, "ON") << bad;
+    }
+}
