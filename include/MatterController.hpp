@@ -99,9 +99,13 @@ private:
         bool busy = false;       // 다른 chip-tool이 돌고 있어 실행하지 않음: 기기 탓이 아니다(오프라인 표시 안 함)
         std::string output;
     };
+    // chip-tool 차례를 어떻게 기다리나. Bounded: 상한까지만 기다리고 busy로 건너뜀(제어·조회·전력).
+    // UntilFree: 끝까지 기다림(페어링·시리얼·unpair — 건너뛰면 등록·해제가 어긋난다)
+    enum class ChipToolWait { Bounded, UntilFree };
     // logDuration: 페어링·시리얼·unpair처럼 느린 명령만 걸린 시간을 남긴다(60초 헬스체크 조회는 남기지 않음)
     ChipToolOutcome runChipTool(const std::vector<std::string>& subcommand, std::chrono::milliseconds timeout,
-                                const std::vector<std::string>& secretsToMask = {}, bool logDuration = false);
+                                ChipToolWait wait, const std::vector<std::string>& secretsToMask = {},
+                                bool logDuration = false);
     static void logChipToolDuration(const std::vector<std::string>& subcommand, const ProcessResult& result,
                                     std::chrono::steady_clock::duration elapsed);
     // 제어·조회용: 실패·성공 표지 없음·오류 키워드면 "OFFLINE"(오프라인 명부 갱신), 취소면 "UNKNOWN", 아니면 출력

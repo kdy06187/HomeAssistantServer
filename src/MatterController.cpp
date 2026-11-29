@@ -79,12 +79,13 @@ void MatterController::shutdown(){
 
 MatterController::ChipToolOutcome MatterController::runChipTool(const std::vector<std::string>& subcommand,
                                                                 std::chrono::milliseconds timeout,
+                                                                ChipToolWait wait,
                                                                 const std::vector<std::string>& secretsToMask,
                                                                 bool logDuration) {
-    // 차례를 기다린다. 짧은 명령은 최대 kChipToolWaitLimit, 페어링·시리얼·unpair(긴 제한 시간)는 끝까지.
-    // 종료 중이면 앞 실행이 cancelAll로 곧 끝나고, 러너가 새 실행을 거부하므로 기다림도 곧 끝난다
+    // 차례를 기다린다(정책은 호출자가 정한다). 종료 중이면 앞 실행이 cancelAll로 곧 끝나고,
+    // 러너가 새 실행을 거부하므로 기다림도 곧 끝난다
     std::unique_lock<std::timed_mutex> turn(chipToolMutex_, std::defer_lock);
-    if (timeout <= kCommandTimeout) {
+    if (wait == ChipToolWait::Bounded) {
         if (!turn.try_lock_for(kChipToolWaitLimit)) {
             std::cerr << "[MatterController] chip-tool 사용 중(다른 명령 실행 중), 건너뜀" << std::endl;
             ChipToolOutcome busy;
@@ -160,7 +161,7 @@ std::string MatterController::logTail(const std::string& output) {
 }
 
 std::string MatterController::runChipToolCommand(const std::vector<std::string>& subcommand, const std::string& deviceId){
-    const ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout);
+    const ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded);
     if (result.cancelled || result.busy) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
     const std::string& output = result.output;
     if (!result.ok || output.empty() || !ChipToolOutputParser::hasCommandSuccessMarker(output)) {
@@ -221,7 +222,7 @@ bool MatterController::removeDeviceRegistration(const std::string& serialNumber)
     // 2. chip-tool의 내부 KVS 데이터베이스에서도 이별 통보 (unpair)
     std::cout << "[MatterController] 기기(" << deviceIdStr << ") 페어링 해제 중..." << std::endl;
     // 호출한 스레드에서 끝까지 실행한다(최대 kSlowCommandTimeout). 오프라인이어서 타임아웃이 나도 등록 정보는 이미 정리됐다
-    const ChipToolOutcome result = runChipTool({"pairing", "unpair", deviceIdStr}, kSlowCommandTimeout, {}, true);
+    const ChipToolOutcome result = runChipTool({"pairing", "unpair", deviceIdStr}, kSlowCommandTimeout, ChipToolWait::UntilFree, {}, true);
     // 종료 코드 0만 성공으로 본다. 출력 문구는 성공 때도 Error 같은 단어를 담을 수 있어 판정에 쓰지 않는다
     if (!result.ok) {
         std::cerr << "[MatterController] 기기(" << deviceIdStr << ") 해제 명령 실패(오프라인 가능). 로컬에서 강제 페어링 해제 완료." << std::endl;
@@ -318,7 +319,7 @@ Result<CommissionOutcome> MatterController::commissionDevice(uint64_t nodeId, co
     Result<CommissionOutcome> outcome =
         Result<CommissionOutcome>::failure(ErrorCode::CommissionFailed, "chip-tool 페어링 실패");
     // 2. 에러 스트림 통합 및 결과 읽기. 출력의 비밀값은 러너가 ***로 가린다
-    const ChipToolOutcome pairing = runChipTool(pairingArgs, kPairingTimeout,
+    const ChipToolOutcome pairing = runChipTool(pairingArgs, kPairingTimeout, ChipToolWait::UntilFree,
                                                 pairingSecrets(wifiSsid, wifiPassword, manualPincode, pinText), true);
     const std::string& output = pairing.output;
 
@@ -359,9 +360,15 @@ std::optional<std::string> MatterController::getDeviceSerialNumber(uint64_t node
     
     // chip-tool basic 클러스터 사용
     const ChipToolOutcome result = runChipTool({"basicinformation", "read", "serial-number", std::to_string(nodeId), "0"},
-                                               kSlowCommandTimeout, {}, true);
+                                               kSlowCommandTimeout, ChipToolWait::UntilFree, {}, true);
 
-    // 취소된 읽기를 "시리얼 없음"으로 보면 UNKNOWN_SERIAL_<노드>로 유령 기기가 등록된다
+    // 취소·건너뜀(busy)을 "시리얼 없음"으로 보면 UNKNOWN_SERIAL_<노드>로 유령 기기가 등록된다.
+    // UntilFree라 busy는 지금 나오지 않지만, 대기 정책이 바뀌어도 유령 기기가 생기지 않게 막아 둔다
+    if (result.busy) {
+        std::cerr << "[MatterController] chip-tool 사용 중이라 시리얼을 읽지 못함 — 등록하지 않음 (NodeId=" << nodeId << ")"
+                  << std::endl;
+        return std::nullopt;
+    }
     if (result.cancelled || cancelRequested) return std::nullopt;
     if (result.ok) {
         auto serial = ChipToolOutputParser::extractSerialNumber(result.output);
@@ -451,7 +458,7 @@ void MatterController::finalizeCommission(const CommissionOutcome& outcome, bool
     }
     // 서버가 등록하지 않았다: 이번에 만든 노드만 fabric에서 뺀다. 같은 시리얼의 기존 매핑(활성 기기)은 건드리지 않는다
     std::cout << "[MatterController] 등록되지 않은 새 노드(" << nodeIdText << ") 페어링 해제 중..." << std::endl;
-    const ChipToolOutcome result = runChipTool({"pairing", "unpair", nodeIdText}, kSlowCommandTimeout, {}, true);
+    const ChipToolOutcome result = runChipTool({"pairing", "unpair", nodeIdText}, kSlowCommandTimeout, ChipToolWait::UntilFree, {}, true);
     if (!result.ok) {
         std::cerr << "[MatterController] 새 노드(" << nodeIdText << ") 해제 실패 — 기기 fabric에 남을 수 있음(다시 등록하려면 기기 초기화)" << std::endl;
     }
