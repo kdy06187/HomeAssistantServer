@@ -20,7 +20,7 @@ cmake -S . -B build-tsan -DHAC_ENABLE_TSAN=ON -DHAC_BUILD_SERVER=OFF && cmake --
 cd build && ./HomeAssistantCore
 ```
 - DB·등록 파일·토큰·chip-tool·PAA 인증서를 `../` 상대 경로로 열므로 `build/`(또는 같은 깊이의 폴더)에서 실행합니다.
-- 시작 때 토큰·DB·8080·8000 중 하나라도 실패하거나 환경 변수 `HAC_HTTP_BIND`·`HAC_TCP_BIND`·`HAC_PC_AGENT_MAC` 형식이 틀리면 종료 코드 1로 끝납니다(`HAC_PC_AGENT_MAC` 미설정은 경고만). `umask(077)`로 서버와 chip-tool이 만드는 파일은 소유자만 읽습니다.
+- 시작 때 토큰·DB·chip-tool 저장소(`../config/chip-tool` 생성·0700)·8080·8000 중 하나라도 실패하거나 환경 변수 `HAC_HTTP_BIND`·`HAC_TCP_BIND`·`HAC_PC_AGENT_MAC` 형식이 틀리면 종료 코드 1로 끝납니다(`HAC_PC_AGENT_MAC` 미설정은 경고만). `umask(077)`로 서버와 chip-tool이 만드는 파일은 소유자만 읽습니다.
 - 새 소스: CHIP·SimpleBLE가 필요 없으면 `hac_core`(예: `CommissioningService`), 필요하면 `hac_drivers`(OBJECT 라이브러리)에 추가합니다. 테스트는 `tests/unit`·`tests/integration`, 가짜는 `tests/fakes`(FakeProtocolDriver, FakeChipToolRunner, FakeClock, FakeMacResolver, MockMessageSender), 시험 도우미는 `tests/support`(FakeTcpDevice 등).
 
 ## 아키텍처
@@ -33,15 +33,15 @@ cd build && ./HomeAssistantCore
 
 ### 명령·커미셔닝
 - `POST /api/control` → `DeviceManager::executeCommand` → 기기 드라이버 → 프로토콜 드라이버 → 상태 갱신. 지연(PC OFF 45초)은 `DelayedCommandScheduler`가 맡고 E2는 202 + `pendingCommand`·`delaySeconds`. 대기 중 `ON`이면 대기 OFF 취소.
-- `POST /api/commission`은 비동기: 202 + `jobId`, 결과는 `GET /api/commission/{jobId}`(PENDING → RUNNING → SUCCEEDED/FAILED, 끝난 작업 1시간, 메모리에만). `CommissioningService` 작업 스레드 1개, 동시 1개(대기·실행 중이면 409 `COMMISSION_BUSY`). `payload`는 MATTER 설정 코드 / TCP_DIY 서버 LAN IP, 빈 값이면 앱이 접속한 서버 주소(LAN IPv4가 아니면 400). 제한 시간 MATTER 190초(페어링 180초, 실측 최대 37.2초)·TCP_DIY 약 30초.
+- `POST /api/commission`은 비동기: 202 + `jobId`, 결과는 `GET /api/commission/{jobId}`(PENDING → RUNNING → SUCCEEDED/FAILED, 끝난 작업 1시간, 메모리에만). `CommissioningService` 작업 스레드 1개, 동시 1개(대기·실행 중이면 409 `COMMISSION_BUSY`). `payload`는 MATTER 설정 코드(수동 11·21자리 또는 QR `MT:`, chip-tool `pairing code-wifi`에 그대로 넘김 — 판별자 고정값 없음) / TCP_DIY 서버 LAN IP, 빈 값이면 앱이 접속한 서버 주소(LAN IPv4가 아니면 400). 제한 시간 MATTER 190초(페어링 180초, 실측 최대 37.2초)·TCP_DIY 약 30초.
 
 ### MatterController
-- chip-tool은 `ChipToolRunner`(`ProcessChipToolRunner`)로만 실행합니다: 셸 없이 fork+execv, 인자 배열(`str:` 접두사), 새 프로세스 그룹, 제한 시간(제어·상태·전력 5초, 시리얼·unpair 10초, 페어링 180초) 뒤 SIGTERM→SIGKILL, 출력 1MiB 상한, 비밀값(SSID·비밀번호·설정 코드·PIN, 4바이트 이상) 마스킹(잘린 출력은 끝 정리 뒤 마스킹), 페어링 실패 로그는 끝 4KiB만.
+- chip-tool은 `ChipToolRunner`(`ProcessChipToolRunner`)로만, **한 번에 하나만** 실행합니다(`chipToolMutex_`: chip-tool 저장소가 잠금 없이 고정 이름 임시 파일로 쓰기 때문. 제어·상태·전력은 10초 기다린 뒤 건너뜀(오프라인 표시 안 함), 페어링·시리얼·unpair는 끝까지 대기): 셸 없이 fork+execv, 인자 배열(`str:` 접두사), 새 프로세스 그룹, 제한 시간(제어·상태·전력 5초, 시리얼·unpair 10초, 페어링 180초) 뒤 SIGTERM→SIGKILL, 출력 1MiB 상한, 비밀값(SSID·비밀번호·설정 코드·PIN, 4바이트 이상) 마스킹(잘린 출력은 끝 정리 뒤 마스킹), 페어링 실패 로그는 끝 4KiB만.
 - 성공 판정은 **종료 코드 0 + 출력 성공 문구**(실기 2026-11-20에서 모든 명령이 성공 때 0 확인).
 - 시리얼↔nodeId는 `config/registered_devices.txt`(`serial,nodeId`, 임시 파일+fsync+rename). chip-tool 저장소(fabric 키·KVS)는 모든 실행에 `--storage-directory ../config/chip-tool`(0700, 시작 때 생성)로 넘깁니다. `/tmp`는 tmpfs라 재부팅하면 지워지므로 쓰지 않습니다(SDK 고정 플랫폼 ini 3개만 `/tmp`에 남음).
 
 ### TCP
-- `TcpServer`(수락·연결 맵·상한 32·재접속 교체) + `TcpConnection`(요청·응답 1쌍 락, 1초 마감, 한 줄 4KiB, 마지막 유효 JSON 객체 줄 사용, 무응답이면 연결 닫음). 기기 메시지 바이트는 기존과 같아야 합니다(펌웨어 호환).
+- `TcpServer`(수락·연결 맵·상한 32·재접속 교체) + `TcpConnection`(요청·응답 1쌍 락, 1초 마감, 한 줄 4KiB, 마지막 유효 JSON 객체 줄 사용, 끊김·오류·상한 초과면 바로 닫고 줄 없는 단순 시간 초과는 **연속 2회째에** 닫음 — 펌웨어가 서버가 닫으면 재접속하지 않음). 기기 메시지 바이트는 기존과 같아야 합니다(펌웨어 호환).
 - 기기 ID: `TCP_<MAC12>`(`/proc/net/arp`에서 찾은 Wi-Fi MAC), E1에 마지막 접속 `ip`. MAC을 못 찾으면 미식별로 30초 뒤 닫힘, 같은 ID 재접속은 생존 확인 뒤 교체. 1차의 `ARD_<IP>`는 자동 이전 없음(전환일에 재등록).
 
 ### 데이터
@@ -64,4 +64,4 @@ cd build && ./HomeAssistantCore
 - 커밋 메시지는 `feat) `/`fix) ` + 한글 설명, 끝에 관련 REQ-ID.
 - 코드 주석·로그는 한글, 로그는 `[Component]` 태그로 시작. 비밀값(토큰·PIN·Wi-Fi 비밀번호)은 로그에 쓰지 않습니다.
 - `src/httplib.h`, `src/json.hpp`는 외부 라이브러리라 수정하지 않습니다.
-- 문서: 진행 현황 `docs/04_진행현황.md`, 설계 `docs/02_설계.md`, 계약 `docs/api-contract.md`(v2.0, v1.0은 `docs/archive/`).
+- 문서: 진행 현황 `docs/04_진행현황.md`, 설계 `docs/02_설계.md`, 계약 `docs/api-contract.md`(v2.1, v1.0은 `docs/archive/`).
