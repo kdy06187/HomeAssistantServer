@@ -383,7 +383,8 @@ bool DeviceManager::unpairQuietly(ProtocolDriver* protocolDriver, const std::str
         if (protocolDriver->unpairDevice(id)) return true;
         std::cerr << "[DeviceManager] 경고 : 드라이버 해제 실패, 기기는 숨김 처리됨 (" << id << ")" << std::endl;
     } catch (const std::exception& e) {
-        std::cerr << "[DeviceManager] 경고 : 드라이버 해제 중 예외, 기기는 숨김 처리됨 (" << id << ": " << e.what() << ")" << std::endl;
+        std::cerr << "[DeviceManager] 경고 : 드라이버 해제 중 예외, 기기는 숨김 처리됨 (" << RequestValidation::sanitizeForLog(id) << ": "
+                  << RequestValidation::sanitizeForLog(e.what()) << ")" << std::endl;
     } catch (...) {
         // 숨김은 끝났으므로 E4가 500("삭제 안 됨")으로 답하지 않게 여기서 막는다
         std::cerr << "[DeviceManager] 경고 : 드라이버 해제 중 알 수 없는 예외, 기기는 숨김 처리됨 (" << id << ")" << std::endl;
@@ -405,12 +406,13 @@ Result<std::string> DeviceManager::refreshState(const std::string& id, bool isMa
     if (!protocolDriver) return Result<std::string>::success("UNKNOWN");
 
     std::string realState = protocolDriver->readDeviceState(id, isManualRefresh); // 통신은 락 밖
+    // 계약 상태 값(ON·OFF·OFFLINE·UNKNOWN) 밖의 문자열은 저장·노출하지 않는다. 어떤 드라이버가 무엇을 돌려줘도 여기서 막힌다
+    if (realState != "ON" && realState != "OFF" && realState != "OFFLINE") realState = "UNKNOWN";
     // 종료 중의 OFFLINE·UNKNOWN은 취소된 조회일 수 있다(Matter는 취소되면 UNKNOWN). 기록하지 않고 취소로 답한다
     if (isShuttingDown_ && (realState == "OFFLINE" || realState == "UNKNOWN")) {
         return Result<std::string>::failure(ErrorCode::Cancelled, "server shutting down");
     }
-    // 계약 상태 값(ON·OFF·OFFLINE·UNKNOWN) 밖의 문자열은 저장·노출하지 않는다. 어떤 드라이버가 무엇을 돌려줘도 여기서 막힌다
-    if (realState != "ON" && realState != "OFF" && realState != "OFFLINE") return Result<std::string>::success("UNKNOWN");
+    if (realState == "UNKNOWN") return Result<std::string>::success(std::move(realState));
     updateDeviceState(id, realState);
     return Result<std::string>::success(std::move(realState));
 }
@@ -436,8 +438,8 @@ void DeviceManager::runHealthCheck() {
                 // OFFLINE 저장은 getDeviceState가 이미 했다. UNKNOWN은 "모름"이라 저장된 상태를 바꾸지 않는다
                 std::cerr << "[DeviceManager] 기기 오프라인 : " << id << std::endl;
             }
-            // 상태를 확인하지 못한 기기(UNKNOWN·OFFLINE·PAIRING·ERROR)는 전력 조회도 건너뛴다
-            const bool stateConfirmed = state != "UNKNOWN" && state != "OFFLINE" && state != "PAIRING" && state != "ERROR";
+            // 상태를 확인한(ON·OFF) 기기만 전력을 조회한다. refreshState가 계약 4값으로 정리해 준다
+            const bool stateConfirmed = state == "ON" || state == "OFF";
             if (device.protocol_type == ProtocolType::MATTER && stateConfirmed) {
                 const auto energy = readEnergy(id);
                 if (energy.ok() && db_.insertEnergyLog(id, energy.value->totalEnergy_mWh, UtcTime::toDbText(clock_.utcNow()))) {

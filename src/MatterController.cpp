@@ -21,12 +21,13 @@
 
 MatterController::MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin,
                                    std::string chipToolPath, std::string configFilePath,
-                                   std::string storageDirectory)
+                                   std::string storageDirectory, std::chrono::milliseconds chipToolWaitLimit)
     : mChipToolPath(std::move(chipToolPath)),
       mRunner(runner),
       mParseSetupPin(std::move(parseSetupPin)),
       mConfigFilePath(std::move(configFilePath)),
-      mStorageDirectory(std::move(storageDirectory)) {
+      mStorageDirectory(std::move(storageDirectory)),
+      chipToolWaitLimit_(chipToolWaitLimit) {
 }
 
 MatterController::~MatterController() {
@@ -88,7 +89,7 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
     if (wait == ChipToolWait::Bounded) {
         // 긴 명령(페어링 등) 뒤에서는 기다리지 않는다: 호출자가 전력 락·등록 락·HTTP 작업 스레드를 쥐고 있을 수 있다.
         // 짧은 명령끼리는 상한까지만 기다리되, 그사이 긴 명령이 차례를 잡으면 바로 포기한다
-        const auto deadline = std::chrono::steady_clock::now() + kChipToolWaitLimit;
+        const auto deadline = std::chrono::steady_clock::now() + chipToolWaitLimit_;
         bool acquired = false;
         while (!exclusiveRunning_ && std::chrono::steady_clock::now() < deadline) {
             if (turn.try_lock_for(std::chrono::milliseconds(50))) {

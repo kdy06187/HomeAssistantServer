@@ -368,3 +368,13 @@ TEST_F(RegisterCommissionedTest, NonContractStateIsReportedAsUnknownAndNotStored
         EXPECT_EQ(stored.state, "ON") << bad;
     }
 }
+
+// 14b-6 R7: 종료 중에는 계약 밖 문자열도 먼저 UNKNOWN으로 정리된 뒤 취소로 답한다(종료 중 UNKNOWN과 같은 규칙)
+TEST_F(RegisterCommissionedTest, NonContractStateDuringShutdownIsCancelled) {
+    ASSERT_TRUE(registerPlug("SN-1").ok());
+    manager.beginShutdown();
+    matterFake.stateToReturn = "ERROR";
+    const auto state = manager.refreshState("SN-1", true);
+    ASSERT_FALSE(state.ok());
+    EXPECT_EQ(state.error.code, ErrorCode::Cancelled);
+}

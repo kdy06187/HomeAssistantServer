@@ -282,6 +282,28 @@ TEST_F(MatterControllerTest, QrCodeIsPassedAsIsToCodeWifiAndMasked) {
     EXPECT_EQ(log.find(std::to_string(kGoodPin)), std::string::npos) << log;
 }
 
+// 14b-6 R4: 페어링이 실패하면 출력 끝을 로그에 남기는데, 거기에 든 수동 코드·QR 원문·PIN은 가려야 한다
+TEST_F(MatterControllerTest, FailedPairingLogMasksManualAndQrCodesAndPin) {
+    runner.applyRealMasking = true;
+    for (const std::string& code : {kGoodCode, kGoodQrCode}) {
+        runner.respond = [code](const std::vector<std::string>& sub) {
+            if (startsWith(sub, {"pairing", "code-wifi"})) {
+                return ProcessResult{1, "parsed payload " + code + " setup pin " + std::to_string(kGoodPin) + "\nOUTPUT_TAIL_MARK",
+                                     false, false, false};
+            }
+            return FakeChipToolOutput::ok("");
+        };
+        ::testing::internal::CaptureStdout();
+        ::testing::internal::CaptureStderr();
+        const auto outcome = controller->commission(CommissionRequest{"plug", code, "ssid", "pw-123456"}, {}, kNotCancelled);
+        const std::string log = ::testing::internal::GetCapturedStdout() + ::testing::internal::GetCapturedStderr();
+        EXPECT_FALSE(outcome.ok()) << code;
+        EXPECT_NE(log.find("OUTPUT_TAIL_MARK"), std::string::npos) << "실패 출력이 로그에 남아야 시험이 의미 있다";
+        EXPECT_EQ(log.find(code), std::string::npos) << log;
+        EXPECT_EQ(log.find(std::to_string(kGoodPin)), std::string::npos) << log;
+    }
+}
+
 // 해석되지 않는 코드는 chip-tool을 부르지 않고 COMMISSION_FAILED
 TEST_F(MatterControllerTest, UnparsableSetupCodeFailsWithoutRunningChipTool) {
     const auto outcome = controller->commission(CommissionRequest{"plug", "MT:BROKEN", "ssid", "pw"}, {}, kNotCancelled);
@@ -729,6 +751,63 @@ TEST_F(MatterControllerTest, ShortCommandAndUnpairDoNotWaitBehindPairingAndAreNo
     EXPECT_EQ(readConfig().find("SN-2,"), std::string::npos);
     // 오프라인 명부에 없으므로 자동 조회도 실제로 실행된다
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+    EXPECT_EQ(runner.maxRunning.load(), 1);
+}
+
+// 14b-6 R9: 짧은 명령끼리는 상한(생성자 주입, 여기서는 100ms)까지만 기다리고 busy로 건너뛴다
+TEST_F(MatterControllerTest, ShortCommandGivesUpAfterInjectedWaitLimitBehindAnotherShortCommand) {
+    DeadlockWatchdog watchdog(std::chrono::seconds(30));
+    MatterController quick(runner, fakePinParser, kChipTool, configPath_, storagePath_, std::chrono::milliseconds(100));
+    ASSERT_TRUE(quick.Initialize());
+    runner.respond = [](const std::vector<std::string>& sub) {
+        std::this_thread::sleep_for(600ms);
+        if (startsWith(sub, {"onoff", "read"})) return FakeChipToolOutput::ok("Data = true");
+        return FakeChipToolOutput::ok("");
+    };
+    auto first = std::async(std::launch::async, [&] { return quick.readDeviceState("SN-1", true); });
+    while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_EQ(quick.trySendCommand("SN-2", "ON"), SendOutcome::Busy);
+    const auto waited = std::chrono::steady_clock::now() - started;
+    EXPECT_GE(waited, 90ms);
+    EXPECT_LT(waited, 500ms);
+    EXPECT_EQ(first.get(), "ON");
+}
+
+// 14b-6 R6: 종료(cancelAll) 때 차례를 기다리던 긴 명령은 앞 실행이 끝나자마자 러너가 거부해 바로 돌아온다
+TEST_F(MatterControllerTest, WaitingCommissionReturnsCancelledRightAfterCancelAll) {
+    DeadlockWatchdog watchdog(std::chrono::seconds(30));
+    std::promise<void> releaseFirst;
+    std::shared_future<void> firstReleased = releaseFirst.get_future().share();
+    std::atomic<int> pairings{0};
+    runner.respond = [&, firstReleased](const std::vector<std::string>& sub) {
+        // 실제 러너처럼 cancelAll 뒤의 실행은 시작하지 않고 취소로 끝낸다
+        if (runner.cancelled) return ProcessResult{-1, "", false, true, false};
+        if (startsWith(sub, {"pairing", "code-wifi"}) && ++pairings == 1) {
+            firstReleased.wait();
+            return ProcessResult{-1, "", false, true, false};  // cancelAll이 끊은 첫 페어링
+        }
+        return FakeChipToolOutput::ok("");
+    };
+    auto first = std::async(std::launch::async, [&] {
+        return controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled);
+    });
+    while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
+    auto second = std::async(std::launch::async, [&] {
+        return controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled);
+    });
+    std::this_thread::sleep_for(100ms);  // 두 번째가 차례를 기다리는 중
+    EXPECT_EQ(second.wait_for(0ms), std::future_status::timeout);
+    runner.cancelAll();
+    releaseFirst.set_value();
+    const auto started = std::chrono::steady_clock::now();
+    const auto firstOutcome = first.get();
+    const auto secondOutcome = second.get();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
+    ASSERT_FALSE(firstOutcome.ok());
+    ASSERT_FALSE(secondOutcome.ok());
+    EXPECT_EQ(firstOutcome.error.code, ErrorCode::Cancelled);
+    EXPECT_EQ(secondOutcome.error.code, ErrorCode::Cancelled);
     EXPECT_EQ(runner.maxRunning.load(), 1);
 }
 

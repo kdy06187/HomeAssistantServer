@@ -189,6 +189,8 @@ void TCPDriver::sendWifiConfigOverBle(const CommissionRequest& request, const st
         target_device.disconnect();
     } catch (const std::exception& e) {
         std::cerr << "[TCPDriver] BLE 연결 해제 실패(설정 전송은 완료): " << RequestValidation::sanitizeForLog(e.what()) << std::endl;
+    } catch (...) {
+        std::cerr << "[TCPDriver] BLE 연결 해제 중 알 수 없는 예외(설정 전송은 완료)" << std::endl;
     }
 }
 

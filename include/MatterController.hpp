@@ -19,10 +19,12 @@ public:
     // parseSetupPin: 설정 코드 → PIN(실제는 ::parseSetupPin, 테스트는 가짜). 코드 검증·PIN 마스킹용. 경로는 build/ 기준 기본값
     // storageDirectory: chip-tool 저장소(fabric 키·KVS). 기본값 /tmp는 tmpfs라 재부팅하면 페어링이 사라지므로
     // 영구 폴더를 모든 chip-tool 실행에 --storage-directory로 넘긴다. Initialize가 0700으로 만든다
+    // chipToolWaitLimit: 짧은 명령이 차례를 기다리는 상한(시험에서만 짧게 준다)
     MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin,
                      std::string chipToolPath = "../third_party/connectedhomeip/out/host/chip-tool",
                      std::string configFilePath = "../config/registered_devices.txt",
-                     std::string storageDirectory = "../config/chip-tool");
+                     std::string storageDirectory = "../config/chip-tool",
+                     std::chrono::milliseconds chipToolWaitLimit = kChipToolWaitLimit);
     ~MatterController();
 
     // chip-tool 제한 시간(9번 실기에서 확인)
@@ -164,4 +166,5 @@ private:
     std::timed_mutex chipToolMutex_;
     // UntilFree 명령(페어링·시리얼, 최대 180초)이 돌고 있으면 true. Bounded 명령은 이때 기다리지 않고 바로 busy
     std::atomic<bool> exclusiveRunning_{false};
+    const std::chrono::milliseconds chipToolWaitLimit_;
 };
