@@ -344,6 +344,23 @@ acceptThread_.join();</code></pre>
 <p><b>실습.</b> <code>kMaxConsecutiveTimeouts</code>를 3으로 바꾸면 어떤 시험이 깨지는지 먼저 예상하고, 실제로 바꿔 <code>ctest -R TcpServer</code>로 확인한 뒤 되돌린다.</p>
 <details><summary>정답 예시</summary><code>NoResponseTimesOut…AfterTwoTimeouts</code>의 두 번째 요청 뒤 "닫힘" 단언, <code>PcAgentDispatchTest.SilentOrErrorAgent…</code>의 두 번째 OFF 뒤 "닫힘" 단언이 깨진다. 숫자가 바뀌면 시험이 알려 주도록 상수를 시험에서 직접 쓰지 않고 동작(몇 번째에 닫히나)으로 단언했다.</details>
 </section>
+<section>
+<h2>9. 14b-6 늦은 응답이 다음 답으로 섞이지 않게</h2>
+<p>프로토콜에는 요청 번호가 없다(펌웨어는 바꿀 수 없다). 시간 초과로 포기한 요청의 응답이 <b>다음 요청을 보낸 뒤에</b> 도착하면, 서버는 그것을 새 응답으로 받는다. 그래서 시간 초과 뒤 <b>첫 요청만</b> 보내기 전에 최대 500ms 동안 늦은 한 줄을 받아서 버린다.</p>
+<svg viewBox="0 0 860 120" role="img" aria-label="시간 초과 뒤 다음 요청 전에 늦은 응답을 기다려 버리는 흐름">
+  <rect class="w" x="20" y="40" width="170" height="40" rx="6"/><text x="32" y="65">요청 1 시간 초과</text>
+  <rect class="b" x="230" y="40" width="250" height="40" rx="6"/><text x="242" y="65">요청 2 전: 최대 500ms 한 줄 대기 → 버림</text>
+  <rect class="b" x="520" y="40" width="150" height="40" rx="6"/><text x="532" y="65">요청 2 보냄</text>
+  <rect class="b" x="700" y="40" width="140" height="40" rx="6"/><text x="712" y="65">새 응답만 받음</text>
+  <path class="l" d="M190 60 H230 M480 60 H520 M670 60 H700"/>
+</svg>
+<ul>
+<li><b>깨진 줄도 시간 초과로 센다</b>: 유효한 JSON 없이 마감이 지나면, 깨진 줄이 왔더라도 연속 횟수에 넣는다. 그렇지 않으면 무응답과 깨진 줄이 번갈아 올 때 영영 닫히지 않는다.</li>
+<li><b>시험이 진짜 버그를 잡는지 확인하기</b>: 처음 쓴 시험은 유예를 0으로 바꿔도 통과했다. 가짜 기기가 새 응답을 늦은 응답 바로 뒤에 보내서 "마지막 유효 줄" 규칙이 결과를 가렸기 때문이다. 두 응답 사이에 간격을 두자 유예 0에서 <code>"LATE"</code>로 실패했다. <b>고친 코드를 잠시 되돌려 시험이 실패하는지 보는 습관</b>이 이런 경우를 잡는다.</li>
+</ul>
+<p><b>실습.</b> <code>kLateReplyGrace</code>를 0으로 바꾸고 <code>ctest -R LateReplyArriving</code>이 실패하는 것을 본 뒤 되돌린다. 왜 500ms가 "응답 시간 상한(1초)"보다 짧아도 되는지 설명해 보라.</p>
+<details><summary>정답 예시</summary>늦은 응답은 이미 1초 마감을 넘긴 뒤 "곧" 오는 것을 막으려는 것이다. 0.5초 안에 오지 않는 응답은 대개 아예 오지 않거나, 다음 요청(보통 수 초~60초 뒤)의 버림 단계에서 지워진다. 유예는 시간 초과 직후 바로 이어지는 요청에만 걸리므로 평소 속도에는 영향이 없다.</details>
+</section>
 </main>
 </body>
 </html>

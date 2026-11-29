@@ -224,6 +224,17 @@ finishLocked(work.jobId, result);                        // SUCCEEDED / FAILED(c
 <p><b>실습.</b> <code>FakeChipToolRunner::respond</code>에 <code>std::this_thread::sleep_for(20ms)</code>를 넣고 <code>chipToolMutex_</code> 줄을 잠시 지운 뒤 <code>ctest -R ChipToolRunsOneAtATime</code>을 돌려 <code>maxRunning</code>이 1보다 커지는 것을 본다. 확인한 뒤 되돌린다.</p>
 <details><summary>힌트</summary>시험은 러너 안에서 동시에 도는 수를 원자 변수로 세고, 최댓값을 단언한다. 락을 지우면 네 스레드가 겹쳐 2~4가 나온다.</details>
 </section>
+<section>
+<h2>8. 14b-6 "기다림"을 어디서 끊을까 — 쥐고 있는 것을 보라</h2>
+<p>14b-2에서는 짧은 명령이 chip-tool 차례를 최대 10초 기다렸다. 리뷰(R2)에서 드러난 문제는 <b>기다리는 쪽이 이미 쥐고 있는 것</b>이었다. 전력 조회는 기기 전력 락을, E4는 등록 락을 쥐고 있고, 둘 다 HTTP 작업 스레드(8개 중 하나)를 쓰고 있다. 그래서 페어링(최대 180초) 뒤에서 기다리면 그 뒤의 요청들까지 줄줄이 막힌다.</p>
+<ul>
+<li><b>규칙</b>: 긴 명령(페어링·시리얼)이 돌고 있으면 짧은 명령은 기다리지 않고 바로 <code>busy</code>로 돌아간다. 짧은 명령끼리는 상한(10초, 시험에서는 100ms 주입)까지만 기다린다.</li>
+<li><b>busy는 기기 탓이 아니다(R1)</b>: 502로 답하되 기기 상태를 OFFLINE으로 바꾸지 않는다. 그래서 드라이버 결과를 <code>Sent·Unreachable·Busy</code> 셋으로 나눴다(<code>trySendCommand</code>).</li>
+<li><b>정책은 이름으로 말하게(R3)</b>: "제한 시간이 5초 이하면 짧은 명령"처럼 다른 값으로 짐작하지 않고, <code>ChipToolWait::Bounded</code>·<code>UntilFree</code>를 호출하는 곳에서 직접 적는다.</li>
+</ul>
+<p><b>Q7.</b> 페어링 중에 E4로 다른 Matter 기기를 지우면 왜 <code>unpaired:false</code>가 되고, 그래도 괜찮은 이유는?</p>
+<details><summary>정답</summary>unpair는 E4의 등록 락과 HTTP 작업 스레드를 쥔 채 불린다. 페어링 뒤에서 최대 180초를 기다리게 할 수 없어서 바로 해제 실패로 끝낸다. 서버 쪽 등록 정보(숨김·매핑)는 이미 정리됐고, 계약상 <code>unpaired:false</code>는 "기기 쪽 해제 실패, 기기 초기화 필요" 경고로 처리된다. 이 집에는 Matter 기기가 한 대뿐이라 드문 경우다.</details>
+</section>
 </main>
 </body>
 </html>
