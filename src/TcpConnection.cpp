@@ -141,6 +141,31 @@ bool TcpConnection::discardPendingInputLocked() {
     return true;
 }
 
+bool TcpConnection::waitForLateReplyLocked() {
+    const auto deadline = std::chrono::steady_clock::now() + kLateReplyGrace;
+    char chunk[kRecvChunkBytes];
+    // 한 줄이 끝날 때까지만 기다린다(늦은 응답은 한 줄). 많이 오면 버림 단계의 상한이 처리한다
+    while (buffer_.find('\n') == std::string::npos && buffer_.size() <= kMaxDiscardBytes) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) break;
+        pollfd waitFor{fd_, POLLIN, 0};
+        const int ready = ::poll(&waitFor, 1, static_cast<int>(remaining.count()));
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (ready == 0) break;
+        const ssize_t n = ::recv(fd_, chunk, sizeof(chunk), MSG_DONTWAIT);
+        if (n > 0) {
+            buffer_.append(chunk, static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n == 0) return false;  // 상대가 연결을 닫았다
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) return false;
+    }
+    return true;
+}
+
 bool TcpConnection::extractLinesLocked(std::vector<std::string>& outLines) {
     std::size_t start = 0;
     for (;;) {
@@ -184,7 +209,10 @@ std::optional<std::vector<std::string>> TcpConnection::request(
         const std::function<bool(const std::string&)>& isAcceptable) {
     std::lock_guard<std::mutex> lock(ioMutex_);
     if (closed_) return std::nullopt;
-    if (!discardPendingInputLocked() || !sendAllLocked(line)) {
+    // 직전 요청이 시간 초과였으면 그 응답이 곧 올 수 있다. 먼저 받아서 아래에서 함께 버린다
+    const bool lateReplyOk = !lateReplyPossible_ || waitForLateReplyLocked();
+    lateReplyPossible_ = false;
+    if (!lateReplyOk || !discardPendingInputLocked() || !sendAllLocked(line)) {
         shutdown();
         return std::nullopt;
     }
@@ -258,20 +286,21 @@ std::optional<std::vector<std::string>> TcpConnection::request(
         break;
     }
 
-    if (gotAcceptable) consecutiveTimeouts_ = 0;
-    if (lines.empty()) {
-        // 끊김·오류로 나왔다면 위에서 이미 닫혔다. 여기까지 열려 있으면 마감만 지난 단순 시간 초과다
-        if (!closed_) {
-            if (++consecutiveTimeouts_ >= kMaxConsecutiveTimeouts) {
-                std::cerr << "[TcpConnection] 응답 없음 " << consecutiveTimeouts_ << "회 연속, 연결을 닫습니다 (" << peerIp_ << ")"
-                          << std::endl;
-                shutdown();
-            } else {
-                std::cerr << "[TcpConnection] 응답 없음(" << consecutiveTimeouts_ << "/" << kMaxConsecutiveTimeouts
-                          << "), 연결 유지 (" << peerIp_ << ")" << std::endl;
-            }
+    if (gotAcceptable) {
+        consecutiveTimeouts_ = 0;
+    } else if (!closed_) {
+        // 끊김·오류로 나왔다면 위에서 이미 닫혔다. 여기까지 열려 있으면 유효 응답 없이 마감이 지난 것이다
+        // (깨진 줄만 왔어도 같다 — 그렇지 않으면 무응답과 깨진 줄이 번갈아 올 때 영영 닫히지 않는다)
+        lateReplyPossible_ = true;
+        if (++consecutiveTimeouts_ >= kMaxConsecutiveTimeouts) {
+            std::cerr << "[TcpConnection] 응답 없음 " << consecutiveTimeouts_ << "회 연속, 연결을 닫습니다 (" << peerIp_ << ")"
+                      << std::endl;
+            shutdown();
+        } else {
+            std::cerr << "[TcpConnection] 응답 없음(" << consecutiveTimeouts_ << "/" << kMaxConsecutiveTimeouts
+                      << "), 연결 유지 (" << peerIp_ << ")" << std::endl;
         }
-        return std::nullopt;
     }
+    if (lines.empty()) return std::nullopt;
     return lines;
 }

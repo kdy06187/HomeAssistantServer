@@ -210,6 +210,37 @@ TEST_F(TcpServerTest, LateReplyAfterOneTimeoutIsDiscardedAndNextRequestSucceeds)
     EXPECT_TRUE(isConnected(device->id()));
 }
 
+// 14b-6 R5①: 시간 초과 직후 다음 요청을 바로 보내도, 그 뒤에 도착한 옛 응답을 새 응답으로 쓰지 않는다
+TEST_F(TcpServerTest, LateReplyArrivingRightAfterTimeoutIsNotTakenAsNextResponse) {
+    auto device = connect(2);
+    std::thread firmware([&] {
+        device->readLine(1000ms);                    // 첫 요청
+        std::this_thread::sleep_for(450ms);          // 마감(300ms) 뒤 150ms에 늦은 응답
+        device->send("{\"state\":\"LATE\"}\n");
+        std::this_thread::sleep_for(200ms);          // 둘째 응답은 늦은 응답과 떨어져 온다(같이 오면 "마지막 줄" 규칙이 가려 버림)
+        device->readLine(2000ms);                    // 둘째 요청
+        device->send("{\"state\":\"FRESH\"}\n");
+    });
+    EXPECT_TRUE(server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 300ms).is_null());
+    const json second = server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest());  // 바로 이어서
+    firmware.join();
+    ASSERT_TRUE(second.is_object());
+    EXPECT_EQ(second["state"], "FRESH");
+    EXPECT_TRUE(isConnected(device->id()));
+}
+
+// 14b-6 R5②: 깨진 줄만 오는 것도 유효 응답 없는 시간 초과로 세어 두 번째에 닫는다
+TEST_F(TcpServerTest, GarbageOnlyTwiceIsCountedAsTimeoutsAndCloses) {
+    auto device = connect(2);
+    device->serveInBackground([](const std::string&) { return std::string("hello\n"); });
+    EXPECT_TRUE(server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 300ms).is_null());
+    EXPECT_TRUE(isConnected(device->id()));
+    EXPECT_TRUE(server.sendAndReceive(device->id(), TcpProtocol::buildGetStateRequest(), 300ms).is_null());
+    device->stopServing();
+    EXPECT_FALSE(isConnected(device->id()));
+    EXPECT_TRUE(device->waitClosedByServer());
+}
+
 // 무응답 → 정상 → 무응답이면 횟수가 되돌아가 연결을 유지한다
 TEST_F(TcpServerTest, SuccessfulReplyResetsTimeoutCount) {
     auto device = connect(2);

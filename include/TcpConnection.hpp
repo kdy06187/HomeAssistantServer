@@ -19,9 +19,12 @@ public:
     static constexpr std::size_t kMaxDrainBytes = kMaxLineBytes * 4;     // 유효 줄 뒤 더 읽는 입력
     static constexpr std::size_t kMaxLinesPerRequest = 64;
     static constexpr std::chrono::milliseconds kMaxDiscardTime{100};
-    // 줄 없이 마감만 지난 "단순 시간 초과"가 이 횟수만큼 이어져야 연결을 닫는다.
+    // 유효 응답 없이 마감이 지난 "단순 시간 초과"(깨진 줄만 온 경우 포함)가 이 횟수만큼 이어져야 연결을 닫는다.
     // 스위치 펌웨어는 서버가 닫으면 다시 접속하지 않으므로, 한 번 늦은 것으로는 끊지 않는다
     static constexpr int kMaxConsecutiveTimeouts = 2;
+    // 시간 초과 뒤 다음 요청은 보내기 전에 이만큼 늦은 응답(한 줄)을 기다렸다 버린다.
+    // 프로토콜에 요청 번호가 없어(펌웨어 그대로) 보낸 뒤에 도착한 옛 응답을 새 응답으로 오인할 수 있기 때문이다
+    static constexpr std::chrono::milliseconds kLateReplyGrace{500};
 
     TcpConnection(int fd, std::string peerIp);
     ~TcpConnection();
@@ -63,5 +66,8 @@ private:
     // 첫 요청 전 버림인지(ioMutex_). 기기는 접속하자마자 상태 줄 하나를 먼저 보내므로 그 한 줄은 경고하지 않는다
     bool firstRequestPending_ = true;
     int consecutiveTimeouts_ = 0;  // ioMutex_. 유효 응답을 받으면 0으로
+    bool lateReplyPossible_ = false;  // ioMutex_. 직전 요청이 유효 응답 없이 끝났으면 true
+    // 늦은 응답 한 줄이 올 때까지(최대 kLateReplyGrace) buffer_에 모은다. 상대가 끊었으면 false
+    bool waitForLateReplyLocked();
     std::atomic<bool> closed_{false};
 };
