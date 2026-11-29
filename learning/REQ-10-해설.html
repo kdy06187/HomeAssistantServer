@@ -201,6 +201,29 @@ finishLocked(work.jobId, result);                        // SUCCEEDED / FAILED(c
 <p><code>submit</code>에서 "진행 중 작업이 있으면 Busy" 반복문을 지우고 직접 다시 써 본다. 시험 <code>SecondSubmitWhileInProgressIsBusyAndAllowedAfterFinish</code>가 통과하면 완료.</p>
 <details><summary>힌트</summary><p>끝난 작업(SUCCEEDED·FAILED)은 표에 남아 있어도 Busy가 아니다. 상태가 Pending 또는 Running인 것만 센다.</p></details>
 </section>
+<section>
+<h2>7. 14b-2·14b-3 외부 도구를 쓸 때의 두 가지 함정</h2>
+<h3>① 같은 저장소를 쓰는 프로세스는 줄을 세운다 (14b-2)</h3>
+<p>chip-tool은 실행마다 저장소(fabric 키·KVS)를 읽고 바꾼 뒤 <b>고정 이름 <code>&lt;파일&gt;.tmp</code>에 쓰고 rename</b>한다. 잠금은 없다. 헬스체크·제어·페어링이 동시에 돌면 같은 임시 파일을 서로 덮어쓰거나, 나중 실행이 앞 실행의 변경(새 노드)을 지울 수 있다. 손상되면 모든 Matter 기기를 공장 초기화해 다시 등록해야 한다.</p>
+<svg viewBox="0 0 860 140" role="img" aria-label="chip-tool 실행 차례 락: 짧은 명령은 10초만 기다린다">
+  <rect class="b" x="20" y="20" width="170" height="40" rx="6"/><text x="32" y="45">페어링(최대 180초)</text>
+  <rect class="b" x="20" y="80" width="170" height="40" rx="6"/><text x="32" y="105">제어·상태·전력(5초)</text>
+  <rect class="w" x="260" y="45" width="220" height="50" rx="6"/><text x="272" y="66">chipToolMutex_ (timed_mutex)</text><text x="272" y="84">한 번에 하나만 실행</text>
+  <rect class="b" x="560" y="20" width="270" height="40" rx="6"/><text x="572" y="45">긴 명령: 끝까지 기다림</text>
+  <rect class="w" x="560" y="80" width="270" height="40" rx="6"/><text x="572" y="105">짧은 명령: 10초 넘으면 busy(오프라인 아님)</text>
+  <path class="l" d="M190 40 H260 M190 100 H260 M480 60 H560 M480 85 H560"/>
+</svg>
+<ul>
+<li><b>왜 busy를 오프라인으로 안 보나</b>: 기기 탓이 아니다. 오프라인 명부에 올리면 자동 헬스체크가 그 기기를 건너뛰어 회복이 늦어진다.</li>
+<li><b>락 순서</b>: 가장 안쪽 락이다. 상태 락·파일 락을 쥔 채 잡지 않으므로(02 3.4) 교착이 생기지 않는다.</li>
+</ul>
+<h3>② 해석은 그 형식을 아는 쪽에 맡긴다 (14b-3)</h3>
+<p>수동 설정 코드(11자리)에는 판별자 12비트 중 <b>위 4비트만</b> 들어 있다. 예전 코드는 <code>pairing ble-wifi … PIN 3830</code>으로 긴 판별자를 고정해 넣었기 때문에, 이 집의 플러그(판별자 3830)만 등록할 수 있었다. 또 QR(<code>MT:…</code>)은 해석하지 못해 늘 실패했다. 지금은 <code>pairing code-wifi … &lt;코드 그대로&gt;</code>로 넘기고, chip-tool이 짧은 판별자나 긴 판별자로 직접 찾는다. 서버의 해석기(<code>parseSetupPin</code>)는 "해석되는 코드인지" 확인하고 PIN을 마스킹하는 데만 쓴다.</p>
+<p><b>Q6.</b> 해석기를 아예 지우지 않고 남긴 이유 두 가지는?</p>
+<details><summary>정답</summary>① 해석 안 되는 코드는 chip-tool을 띄우기 전에 바로 <code>COMMISSION_FAILED</code>로 끝낼 수 있다(180초 기다리지 않음). ② chip-tool이 출력에 PIN을 찍을 수 있어 PIN 숫자를 알아야 마스킹 목록에 넣을 수 있다.</details>
+<p><b>실습.</b> <code>FakeChipToolRunner::respond</code>에 <code>std::this_thread::sleep_for(20ms)</code>를 넣고 <code>chipToolMutex_</code> 줄을 잠시 지운 뒤 <code>ctest -R ChipToolRunsOneAtATime</code>을 돌려 <code>maxRunning</code>이 1보다 커지는 것을 본다. 확인한 뒤 되돌린다.</p>
+<details><summary>힌트</summary>시험은 러너 안에서 동시에 도는 수를 원자 변수로 세고, 최댓값을 단언한다. 락을 지우면 네 스레드가 겹쳐 2~4가 나온다.</details>
+</section>
 </main>
 </body>
 </html>
