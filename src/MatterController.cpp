@@ -86,7 +86,17 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
     // 러너가 새 실행을 거부하므로 기다림도 곧 끝난다
     std::unique_lock<std::timed_mutex> turn(chipToolMutex_, std::defer_lock);
     if (wait == ChipToolWait::Bounded) {
-        if (!turn.try_lock_for(kChipToolWaitLimit)) {
+        // 긴 명령(페어링 등) 뒤에서는 기다리지 않는다: 호출자가 전력 락·등록 락·HTTP 작업 스레드를 쥐고 있을 수 있다.
+        // 짧은 명령끼리는 상한까지만 기다리되, 그사이 긴 명령이 차례를 잡으면 바로 포기한다
+        const auto deadline = std::chrono::steady_clock::now() + kChipToolWaitLimit;
+        bool acquired = false;
+        while (!exclusiveRunning_ && std::chrono::steady_clock::now() < deadline) {
+            if (turn.try_lock_for(std::chrono::milliseconds(50))) {
+                acquired = true;
+                break;
+            }
+        }
+        if (!acquired) {
             std::cerr << "[MatterController] chip-tool 사용 중(다른 명령 실행 중), 건너뜀" << std::endl;
             ChipToolOutcome busy;
             busy.busy = true;
@@ -95,6 +105,13 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
     } else {
         turn.lock();
     }
+    // UntilFree 명령이 도는 동안은 짧은 명령이 줄 서지 않게 표시한다(락을 쥔 동안만, 예외에도 풀리게)
+    struct ExclusiveMark {
+        std::atomic<bool>& flag;
+        bool set;
+        ~ExclusiveMark() { if (set) flag = false; }
+    } exclusiveMark{exclusiveRunning_, wait == ChipToolWait::UntilFree};
+    if (exclusiveMark.set) exclusiveRunning_ = true;
     // 셸 없이 인자 배열 그대로 실행한다
     std::vector<std::string> args;
     args.reserve(subcommand.size() + 3);
@@ -222,8 +239,9 @@ bool MatterController::removeDeviceRegistration(const std::string& serialNumber)
 
     // 2. chip-tool의 내부 KVS 데이터베이스에서도 이별 통보 (unpair)
     std::cout << "[MatterController] 기기(" << deviceIdStr << ") 페어링 해제 중..." << std::endl;
-    // 호출한 스레드에서 끝까지 실행한다(최대 kSlowCommandTimeout). 오프라인이어서 타임아웃이 나도 등록 정보는 이미 정리됐다
-    const ChipToolOutcome result = runChipTool({"pairing", "unpair", deviceIdStr}, kSlowCommandTimeout, ChipToolWait::UntilFree, {}, true);
+    // E4(삭제)의 HTTP 작업 스레드·등록 락을 쥔 채 불린다. 그래서 페어링(최대 180초) 뒤에서는 기다리지 않고 해제 실패로 끝낸다
+    // (E4는 unpaired:false + 기기 초기화 경고). 오프라인이어서 타임아웃이 나도 등록 정보는 이미 정리됐다
+    const ChipToolOutcome result = runChipTool({"pairing", "unpair", deviceIdStr}, kSlowCommandTimeout, ChipToolWait::Bounded, {}, true);
     // 종료 코드 0만 성공으로 본다. 출력 문구는 성공 때도 Error 같은 단어를 담을 수 있어 판정에 쓰지 않는다
     if (!result.ok) {
         std::cerr << "[MatterController] 기기(" << deviceIdStr << ") 해제 명령 실패(오프라인 가능). 로컬에서 강제 페어링 해제 완료." << std::endl;

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <thread>
 #include "DeviceManager.hpp"
 #include "support/CommissionTestHelper.hpp"
@@ -279,5 +280,40 @@ TEST_F(DeviceManagerBehaviorTest, BusyDriverFailsCommandWithoutMarkingDeviceOffl
     matterFake.busyOnSend = false;
     matterFake.sendCommandResult = false;
     EXPECT_EQ(manager.executeCommand("SN-1", "OFF").state, "OFFLINE");
+}
+
+// 14b-6 R2: 같은 기기 전력 조회가 오래 걸리면 뒤 조회는 상한만 기다리고 502(쌓여서 HTTP 작업 스레드를 묶지 않음)
+TEST(DeviceManagerEnergyWaitTest, SecondEnergyReadForSameDeviceGivesUpAfterWaitLimit) {
+    DatabaseManager database;
+    ASSERT_TRUE(database.init(":memory:"));
+    DriverManager deviceDrivers;
+    FakeClock clock;
+    DelayedCommandScheduler scheduler{clock};
+    DeviceManager manager{database, deviceDrivers, scheduler, clock, std::chrono::milliseconds(100)};
+    FakeProtocolDriver matterFake;
+    manager.registerDriver(ProtocolType::MATTER, &matterFake);
+    ASSERT_TRUE(manager.addDevice("SN-1", "plug", ProtocolType::MATTER, {}));
+
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<int> reads{0};
+    matterFake.onReadEnergy = [&, released](const std::string&) {
+        if (++reads == 1) released.wait();
+        return Result<EnergyReading>::success(EnergyReading{10, 20});
+    };
+    auto slow = std::async(std::launch::async, [&] { return manager.readEnergy("SN-1"); });
+    while (reads.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto second = manager.readEnergy("SN-1");
+    const auto waited = std::chrono::steady_clock::now() - started;
+    ASSERT_FALSE(second.ok());
+    EXPECT_EQ(second.error.code, ErrorCode::DeviceUnreachable);
+    EXPECT_GE(waited, std::chrono::milliseconds(90));
+    EXPECT_LT(waited, std::chrono::seconds(2));
+    EXPECT_EQ(reads.load(), 1);  // 두 번째는 드라이버까지 가지 않았다
+
+    release.set_value();
+    EXPECT_TRUE(slow.get().ok());
 }
 

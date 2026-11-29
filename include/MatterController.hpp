@@ -162,4 +162,6 @@ private:
     // chip-tool 실행 차례(runChipTool 안에서만). chip-tool 저장소는 잠금 없이 고정 이름 임시 파일에 써서
     // 바꿔 끼우므로 두 실행이 겹치면 서로 덮어쓴다. 가장 안쪽 락: 위 두 락을 쥔 채 잡지 않는다
     std::timed_mutex chipToolMutex_;
+    // UntilFree 명령(페어링·시리얼, 최대 180초)이 돌고 있으면 true. Bounded 명령은 이때 기다리지 않고 바로 busy
+    std::atomic<bool> exclusiveRunning_{false};
 };

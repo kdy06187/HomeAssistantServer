@@ -682,13 +682,21 @@ TEST_F(MatterControllerTest, ChipToolRunsOneAtATimeUnderConcurrentCalls) {
         }
     });
     for (auto& worker : workers) worker.join();
-    EXPECT_GT(runner.callsSnapshot().size(), 50u);
+    // 페어링·시리얼(긴 명령) 동안의 짧은 명령은 기다리지 않고 건너뛰므로 실행 수는 매번 다르다(14b-6 R2).
+    // 그래서 개수 대신 "긴 명령과 짧은 명령이 모두 실제로 돌았다"를 확인한다
+    std::size_t pairings = 0, shortCommands = 0;
+    for (const auto& sub : subcommands()) {
+        if (startsWith(sub, {"pairing", "code-wifi"})) ++pairings;
+        if (startsWith(sub, {"onoff"}) || startsWith(sub, {"electricalpowermeasurement"})) ++shortCommands;
+    }
+    EXPECT_EQ(pairings, 3u);
+    EXPECT_GT(shortCommands, 0u);
     EXPECT_EQ(runner.maxRunning.load(), 1);
 }
 
-// 페어링이 도는 동안 짧은 명령은 kChipToolWaitLimit만 기다린 뒤 건너뛰고, 기기를 오프라인으로 표시하지 않는다.
-// 느린 명령(unpair)은 페어링이 끝날 때까지 기다렸다 실행한다
-TEST_F(MatterControllerTest, ShortCommandGivesUpAfterWaitLimitWhilePairingRunsWithoutMarkingOffline) {
+// 페어링(긴 명령)이 도는 동안 짧은 명령과 E4의 unpair는 기다리지 않고 바로 건너뛴다(오프라인 표시 없음).
+// 호출자가 전력 락·등록 락·HTTP 작업 스레드를 쥐고 있어 오래 기다리면 다른 요청까지 막히기 때문이다
+TEST_F(MatterControllerTest, ShortCommandAndUnpairDoNotWaitBehindPairingAndAreNotMarkedOffline) {
     DeadlockWatchdog watchdog(std::chrono::seconds(60));
     std::promise<void> releasePairing;
     std::shared_future<void> pairingReleased = releasePairing.get_future().share();
@@ -708,22 +716,34 @@ TEST_F(MatterControllerTest, ShortCommandGivesUpAfterWaitLimitWhilePairingRunsWi
 
     ::testing::internal::CaptureStderr();
     const auto started = std::chrono::steady_clock::now();
-    EXPECT_FALSE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_EQ(controller->trySendCommand("SN-1", "ON"), SendOutcome::Busy);
+    EXPECT_FALSE(controller->unpairDevice("SN-2"));  // 매핑은 정리되고 기기 쪽 해제만 실패(unpaired:false)
     const auto waited = std::chrono::steady_clock::now() - started;
     const std::string log = ::testing::internal::GetCapturedStderr();
-    EXPECT_GE(waited, MatterController::kChipToolWaitLimit - 100ms);
-    EXPECT_LT(waited, MatterController::kChipToolWaitLimit + 2s);
+    EXPECT_LT(waited, 1s);
     EXPECT_NE(log.find("chip-tool 사용 중"), std::string::npos) << log;
     EXPECT_EQ(log.find("통신 에러/오프라인"), std::string::npos) << log;
 
-    auto unpairing = std::async(std::launch::async, [&] { return controller->unpairDevice("SN-2"); });
-    EXPECT_EQ(unpairing.wait_for(200ms), std::future_status::timeout);  // 페어링이 끝날 때까지 기다린다
     releasePairing.set_value();
     EXPECT_TRUE(commissioning.get());
-    EXPECT_TRUE(unpairing.get());
-
+    EXPECT_EQ(readConfig().find("SN-2,"), std::string::npos);
     // 오프라인 명부에 없으므로 자동 조회도 실제로 실행된다
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+    EXPECT_EQ(runner.maxRunning.load(), 1);
+}
+
+// 짧은 명령끼리는 차례를 기다렸다가 실행한다(앞 명령이 끝나면 바로)
+TEST_F(MatterControllerTest, ShortCommandsWaitForEachOtherAndBothRun) {
+    DeadlockWatchdog watchdog(std::chrono::seconds(30));
+    runner.respond = [](const std::vector<std::string>& sub) {
+        std::this_thread::sleep_for(300ms);
+        if (startsWith(sub, {"onoff", "read"})) return FakeChipToolOutput::ok("Data = true");
+        return FakeChipToolOutput::ok("");
+    };
+    auto first = std::async(std::launch::async, [&] { return controller->readDeviceState("SN-1", true); });
+    while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
+    EXPECT_EQ(controller->trySendCommand("SN-2", "ON"), SendOutcome::Sent);
+    EXPECT_EQ(first.get(), "ON");
     EXPECT_EQ(runner.maxRunning.load(), 1);
 }
 

@@ -8,8 +8,9 @@
 #include <chrono>
 #include <thread>
 DeviceManager::DeviceManager(DatabaseManager& db, DriverManager& deviceDrivers,
-                             DelayedCommandScheduler& scheduler, Clock& clock)
-    : db_(db), deviceDrivers_(deviceDrivers), scheduler_(scheduler), clock_(clock) {
+                             DelayedCommandScheduler& scheduler, Clock& clock,
+                             std::chrono::milliseconds energyLockWait)
+    : db_(db), deviceDrivers_(deviceDrivers), scheduler_(scheduler), clock_(clock), energyLockWait_(energyLockWait) {
     std::cout << "DeviceManager 인스턴스 생성" << std::endl;
 }
 
@@ -481,9 +482,15 @@ Result<EnergySnapshot> DeviceManager::readEnergy(const std::string& deviceId) {
         return Result<EnergySnapshot>::failure(ErrorCode::Internal, "protocol driver not found");
     }
 
-    // 같은 기기 조회끼리만 기다린다. mutex_는 쥐지 않은 상태다
+    // 같은 기기 조회끼리만 기다린다(상한 energyLockWait_). mutex_는 쥐지 않은 상태다.
+    // 상한이 없으면 느린 조회 하나 뒤에 같은 기기 E6가 쌓여 HTTP 작업 스레드를 다 묶는다
     const auto deviceEnergyLock = energyLockFor(deviceId);
-    std::lock_guard<std::mutex> energyLock(*deviceEnergyLock);
+    std::unique_lock<std::timed_mutex> energyLock(*deviceEnergyLock, std::defer_lock);
+    if (!energyLock.try_lock_for(energyLockWait_)) {
+        std::cerr << "[DeviceManager] 기기(" << RequestValidation::sanitizeForLog(deviceId) << ") 전력 조회 건너뜀: 같은 기기 조회 진행 중"
+                  << std::endl;
+        return Result<EnergySnapshot>::failure(ErrorCode::DeviceUnreachable, "energy read busy");
+    }
 
     const auto reading = protocolDriver->readEnergy(deviceId); // chip-tool 실행 중이므로 상태 락 밖
     if (!reading.ok()) {
@@ -573,10 +580,10 @@ Result<PurgeResult> DeviceManager::runRetentionCleanup() {
     return result;
 }
 
-std::shared_ptr<std::mutex> DeviceManager::energyLockFor(const std::string& deviceId) {
+std::shared_ptr<std::timed_mutex> DeviceManager::energyLockFor(const std::string& deviceId) {
     std::lock_guard<std::mutex> lock(energyLocksMutex_);
     auto& slot = energyLocks_[deviceId];
-    if (!slot) slot = std::make_shared<std::mutex>();
+    if (!slot) slot = std::make_shared<std::timed_mutex>();
     return slot;
 }
 

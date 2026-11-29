@@ -55,8 +55,12 @@ public:
 
     // 프로토콜 드라이버·스케줄러는 main이 소유한다. 이들을 쓰는 스레드(HTTP·스케줄러·주기 작업)를
     // 모두 멈춘 뒤에 DeviceManager와 드라이버를 소멸시켜야 락 밖에서 쓰는 ProtocolDriver*가 안전하다.
+    // 같은 기기 전력 조회가 이미 돌고 있으면 이만큼만 기다리고 502로 답한다(HTTP 작업 스레드 8개가 줄줄이 묶이지 않게)
+    static constexpr std::chrono::milliseconds kEnergyLockWait{10000};
+    // energyLockWait: 시험에서만 짧게 준다
     DeviceManager(DatabaseManager& db, DriverManager& deviceDrivers,
-                  DelayedCommandScheduler& scheduler, Clock& clock);
+                  DelayedCommandScheduler& scheduler, Clock& clock,
+                  std::chrono::milliseconds energyLockWait = kEnergyLockWait);
     DeviceManager(const DeviceManager&) = delete;
     DeviceManager& operator=(const DeviceManager&) = delete;
 
@@ -123,7 +127,7 @@ private:
     // 락 밖에서 부른다. 실패·예외는 false
     bool unpairQuietly(ProtocolDriver* protocolDriver, const std::string& id);
     Result<HistoryResult> aggregateHistory(const std::string& deviceId, const HistoryQuery& query, HistoryResult history);
-    std::shared_ptr<std::mutex> energyLockFor(const std::string& deviceId);
+    std::shared_ptr<std::timed_mutex> energyLockFor(const std::string& deviceId);
     std::shared_ptr<std::mutex> registrationLockFor(const std::string& deviceId);
     // DB에만 저장하고 메모리에 넣을 기기를 돌려준다(실패 nullopt). publishDevice가 메모리에 넣는다
     std::optional<Device> saveDevice(const std::string& id, const std::string& name, ProtocolType protocol_type,
@@ -147,7 +151,8 @@ private:
     // 두 조회가 역순으로 끝나면 작은 값이 나중에 저장돼 "카운터 초기화"로 오인되기 때문이다.
     // 쥔 채로 드라이버·mutex_·DB를 차례로 잡을 수 있다(순서: 전력 락 → 그 밖). mutex_를 쥔 채 이 락을 잡지 않는다.
     std::mutex energyLocksMutex_; // energyLocks_ 맵만 보호(메모리만)
-    std::unordered_map<std::string, std::shared_ptr<std::mutex>> energyLocks_;
+    std::unordered_map<std::string, std::shared_ptr<std::timed_mutex>> energyLocks_;
+    const std::chrono::milliseconds energyLockWait_;
 
     // 기기별 등록 락(자원 락): 같은 ID의 removeDevice 전체(맵 제거 → 숨김 → 예약 취소 → unpair)와
     // registerCommissioned 전체(DB 판정 → 저장 → 메모리 → 확정 훅)를 차례로 실행한다. 늦게 끝난 unpair가
