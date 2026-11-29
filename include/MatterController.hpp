@@ -29,6 +29,8 @@ public:
     static constexpr std::chrono::milliseconds kCommandTimeout{5000};     // 제어·상태·전력
     static constexpr std::chrono::milliseconds kSlowCommandTimeout{10000}; // 시리얼 읽기·unpair
     static constexpr std::chrono::milliseconds kPairingTimeout{180000};   // BLE+Wi-Fi 페어링
+    // chip-tool은 한 번에 하나만 돈다. 짧은 명령(제어·상태·전력)은 차례를 이만큼만 기다리고 건너뛴다
+    static constexpr std::chrono::milliseconds kChipToolWaitLimit{10000};
     // 이보다 짧은 비밀값은 가리지 않는다(SSID) 또는 실패 출력을 남기지 않는다(비밀번호·코드·PIN)
     static constexpr std::size_t kMinMaskableSecretBytes = 4;
     // 페어링 실패 로그에 남기는 출력 끝부분 크기
@@ -94,6 +96,7 @@ private:
         bool ok = false;
         bool cancelled = false;  // 서버 종료 등으로 취소됨: 실패지만 기기 탓이 아니다(오프라인 표시 안 함)
         bool timedOut = false;   // 제한 시간이 지나 강제로 끝냄(페어링이면 E8 COMMISSION_TIMEOUT)
+        bool busy = false;       // 다른 chip-tool이 돌고 있어 실행하지 않음: 기기 탓이 아니다(오프라인 표시 안 함)
         std::string output;
     };
     // logDuration: 페어링·시리얼·unpair처럼 느린 명령만 걸린 시간을 남긴다(60초 헬스체크 조회는 남기지 않음)
@@ -149,4 +152,7 @@ private:
     // 두 락은 동시에 잡지 않는다. chip-tool 실행은 항상 락 밖에서 한다
     std::mutex stateMutex_; // mSerialToNodeId, mOfflineNodes, mPairingNodes
     std::mutex fileMutex_;  // mConfigFilePath 읽기·쓰기
+    // chip-tool 실행 차례(runChipTool 안에서만). chip-tool 저장소는 잠금 없이 고정 이름 임시 파일에 써서
+    // 바꿔 끼우므로 두 실행이 겹치면 서로 덮어쓴다. 가장 안쪽 락: 위 두 락을 쥔 채 잡지 않는다
+    std::timed_mutex chipToolMutex_;
 };

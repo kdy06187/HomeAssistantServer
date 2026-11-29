@@ -621,6 +621,74 @@ TEST_F(MatterControllerTest, CancelledRunFailsWithoutMarkingOffline) {
     EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 }
 
+// ---- 14b-2: chip-tool은 한 번에 하나(저장소를 함께 쓰므로) ----
+
+// 제어·조회·등록·해제를 동시에 불러도 러너는 한 번에 하나만 돈다
+TEST_F(MatterControllerTest, ChipToolRunsOneAtATimeUnderConcurrentCalls) {
+    DeadlockWatchdog watchdog(std::chrono::seconds(60));
+    runner.respond = [](const std::vector<std::string>& sub) {
+        std::this_thread::sleep_for(2ms);  // 겹칠 틈을 만든다
+        if (startsWith(sub, {"pairing", "ble-wifi"})) return FakeChipToolOutput::ok("Device commissioning completed with success");
+        if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-" + sub[3]);
+        if (startsWith(sub, {"onoff", "read"})) return FakeChipToolOutput::ok("Data = true");
+        return FakeChipToolOutput::ok("");
+    };
+    std::vector<std::thread> workers;
+    workers.emplace_back([&] { for (int i = 0; i < 20; ++i) controller->sendCommand("SN-1", i % 2 ? "ON" : "OFF"); });
+    workers.emplace_back([&] { for (int i = 0; i < 20; ++i) controller->readDeviceState("SN-2", true); });
+    workers.emplace_back([&] { for (int i = 0; i < 10; ++i) controller->readEnergy("SN-1"); });
+    workers.emplace_back([&] {
+        for (int i = 0; i < 3; ++i) {
+            auto outcome = controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled);
+            if (outcome.ok()) controller->unpairDevice(outcome.value->deviceId);
+        }
+    });
+    for (auto& worker : workers) worker.join();
+    EXPECT_GT(runner.callsSnapshot().size(), 50u);
+    EXPECT_EQ(runner.maxRunning.load(), 1);
+}
+
+// 페어링이 도는 동안 짧은 명령은 kChipToolWaitLimit만 기다린 뒤 건너뛰고, 기기를 오프라인으로 표시하지 않는다.
+// 느린 명령(unpair)은 페어링이 끝날 때까지 기다렸다 실행한다
+TEST_F(MatterControllerTest, ShortCommandGivesUpAfterWaitLimitWhilePairingRunsWithoutMarkingOffline) {
+    DeadlockWatchdog watchdog(std::chrono::seconds(60));
+    std::promise<void> releasePairing;
+    std::shared_future<void> pairingReleased = releasePairing.get_future().share();
+    runner.respond = [pairingReleased](const std::vector<std::string>& sub) {
+        if (startsWith(sub, {"pairing", "ble-wifi"})) {
+            pairingReleased.wait();
+            return FakeChipToolOutput::ok("Device commissioning completed with success");
+        }
+        if (startsWith(sub, {"basicinformation"})) return FakeChipToolOutput::ok("SerialNumber: SN-NEW");
+        if (startsWith(sub, {"onoff", "read"})) return FakeChipToolOutput::ok("Data = true");
+        return FakeChipToolOutput::ok("");
+    };
+    auto commissioning = std::async(std::launch::async, [&] {
+        return controller->commission(CommissionRequest{"plug", kGoodCode, "ssid", "pw"}, {}, kNotCancelled).ok();
+    });
+    while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
+
+    ::testing::internal::CaptureStderr();
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_FALSE(controller->sendCommand("SN-1", "ON"));
+    const auto waited = std::chrono::steady_clock::now() - started;
+    const std::string log = ::testing::internal::GetCapturedStderr();
+    EXPECT_GE(waited, MatterController::kChipToolWaitLimit - 100ms);
+    EXPECT_LT(waited, MatterController::kChipToolWaitLimit + 2s);
+    EXPECT_NE(log.find("chip-tool 사용 중"), std::string::npos) << log;
+    EXPECT_EQ(log.find("통신 에러/오프라인"), std::string::npos) << log;
+
+    auto unpairing = std::async(std::launch::async, [&] { return controller->unpairDevice("SN-2"); });
+    EXPECT_EQ(unpairing.wait_for(200ms), std::future_status::timeout);  // 페어링이 끝날 때까지 기다린다
+    releasePairing.set_value();
+    EXPECT_TRUE(commissioning.get());
+    EXPECT_TRUE(unpairing.get());
+
+    // 오프라인 명부에 없으므로 자동 조회도 실제로 실행된다
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+    EXPECT_EQ(runner.maxRunning.load(), 1);
+}
+
 TEST_F(MatterControllerTest, PairingTimeoutWithSuccessTextIsFailureAndSavesNothing) {
     runner.respond = [](const std::vector<std::string>& sub) {
         if (startsWith(sub, {"pairing", "ble-wifi"})) return ProcessResult{128 + 15, "Device commissioning completed with success", true, false, false};

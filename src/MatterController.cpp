@@ -81,6 +81,19 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
                                                                 std::chrono::milliseconds timeout,
                                                                 const std::vector<std::string>& secretsToMask,
                                                                 bool logDuration) {
+    // 차례를 기다린다. 짧은 명령은 최대 kChipToolWaitLimit, 페어링·시리얼·unpair(긴 제한 시간)는 끝까지.
+    // 종료 중이면 앞 실행이 cancelAll로 곧 끝나고, 러너가 새 실행을 거부하므로 기다림도 곧 끝난다
+    std::unique_lock<std::timed_mutex> turn(chipToolMutex_, std::defer_lock);
+    if (timeout <= kCommandTimeout) {
+        if (!turn.try_lock_for(kChipToolWaitLimit)) {
+            std::cerr << "[MatterController] chip-tool 사용 중(다른 명령 실행 중), 건너뜀" << std::endl;
+            ChipToolOutcome busy;
+            busy.busy = true;
+            return busy;
+        }
+    } else {
+        turn.lock();
+    }
     // 셸 없이 인자 배열 그대로 실행한다
     std::vector<std::string> args;
     args.reserve(subcommand.size() + 3);
@@ -148,7 +161,7 @@ std::string MatterController::logTail(const std::string& output) {
 
 std::string MatterController::runChipToolCommand(const std::vector<std::string>& subcommand, const std::string& deviceId){
     const ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout);
-    if (result.cancelled) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
+    if (result.cancelled || result.busy) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
     const std::string& output = result.output;
     if (!result.ok || output.empty() || !ChipToolOutputParser::hasCommandSuccessMarker(output)) {
         std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: "

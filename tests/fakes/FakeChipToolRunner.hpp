@@ -21,7 +21,11 @@ public:
             std::lock_guard<std::mutex> lock(recordMutex);
             calls.push_back(Call{args, stdinText, timeout, secretsToMask});
         }
+        const int nowRunning = ++running;
+        for (int seen = maxRunning.load(); nowRunning > seen && !maxRunning.compare_exchange_weak(seen, nowRunning);) {
+        }
         ProcessResult result = respond ? respond(subcommand) : ProcessResult{0, "CHIP_NO_ERROR", false, false, false};
+        --running;
         // 실제 러너처럼 가린 출력을 돌려준다(가린 뒤 성공 문구가 남는지 확인할 때)
         if (applyRealMasking) result.output = ProcessChipToolRunner::maskSecrets(std::move(result.output), secretsToMask);
         return result;
@@ -44,6 +48,9 @@ public:
     std::mutex recordMutex;
     std::vector<Call> calls;
     std::atomic<bool> cancelled{false};
+    // 동시에 돌던 run 수(지금·최대). chip-tool 직렬화 시험용
+    std::atomic<int> running{0};
+    std::atomic<int> maxRunning{0};
 };
 
 // 자주 쓰는 chip-tool 출력(ChipToolOutputParser가 보는 표지)
