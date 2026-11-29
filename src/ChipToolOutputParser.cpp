@@ -161,7 +161,8 @@ Result<std::pair<std::string, uint64_t>> parseRegisteredDeviceLine(const std::st
 }
 
 bool isUnreachableMarker(const std::string& text) {
-    return text == "OFFLINE" || text == "PAIRING";
+    // BUSY: chip-tool 차례를 얻지 못함(MatterController::kBusyMarker). 기기 탓은 아니지만 값을 못 읽은 것은 같다
+    return text == "OFFLINE" || text == "PAIRING" || text == "BUSY";
 }
 
 Result<EnergyReading> parseEnergyReading(const std::string& activePowerText, const std::string& cumulativeText) {

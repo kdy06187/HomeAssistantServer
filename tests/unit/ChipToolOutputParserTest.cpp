@@ -153,6 +153,7 @@ TEST(ParseEnergyReadingTest, NegativeCumulativeFailsButNegativePowerIsAllowed) {
 TEST(ParseEnergyReadingTest, UnreachableMarkerHelper) {
     EXPECT_TRUE(isUnreachableMarker("OFFLINE"));
     EXPECT_TRUE(isUnreachableMarker("PAIRING"));
+    EXPECT_TRUE(isUnreachableMarker("BUSY"));
     EXPECT_FALSE(isUnreachableMarker("UNKNOWN"));
     EXPECT_FALSE(isUnreachableMarker("100"));
 }

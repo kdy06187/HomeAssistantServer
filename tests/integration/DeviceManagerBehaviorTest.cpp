@@ -260,3 +260,24 @@ TEST_F(DeviceManagerBehaviorTest, EnergyHistoryKeepsDbErrorCode) {
 }
 
 } // namespace
+
+// 14b-6 R1: 드라이버가 차례를 얻지 못하면(Busy) 502로 답하되 온라인 기기를 OFFLINE으로 바꾸지 않는다
+TEST_F(DeviceManagerBehaviorTest, BusyDriverFailsCommandWithoutMarkingDeviceOffline) {
+    ASSERT_TRUE(manager.addDevice("SN-1", "plug", ProtocolType::MATTER, {}));
+    ASSERT_TRUE(manager.updateDeviceState("SN-1", "ON"));
+    matterFake.busyOnSend = true;
+
+    const CommandResult result = manager.executeCommand("SN-1", "OFF");
+    EXPECT_EQ(result.outcome, CommandOutcome::Failed);
+    EXPECT_EQ(result.error.code, ErrorCode::DeviceUnreachable);
+    EXPECT_EQ(result.state, "ON");
+    Device stored;
+    ASSERT_TRUE(manager.getDevice("SN-1", stored));
+    EXPECT_EQ(stored.state, "ON");
+
+    // 기기가 정말 응답하지 않으면 지금처럼 OFFLINE
+    matterFake.busyOnSend = false;
+    matterFake.sendCommandResult = false;
+    EXPECT_EQ(manager.executeCommand("SN-1", "OFF").state, "OFFLINE");
+}
+

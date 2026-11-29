@@ -30,11 +30,18 @@ struct EnergyReading {
     int64_t cumulative_mWh;
 };
 
+// 제어 명령 결과. Busy는 기기 탓이 아니라 서버 쪽 실행 차례를 얻지 못한 것이라 기기 상태를 OFFLINE으로 바꾸지 않는다
+enum class SendOutcome { Sent, Unreachable, Busy };
+
 class ProtocolDriver {
 public:
     virtual ~ProtocolDriver() = default;
 
     virtual bool sendCommand(const std::string& deviceId, const std::string& command) = 0;
+    // 결과를 셋으로 나눠 돌려준다. 기본은 sendCommand의 성공·실패만 본다(Busy가 없는 드라이버)
+    virtual SendOutcome trySendCommand(const std::string& deviceId, const std::string& command) {
+        return sendCommand(deviceId, command) ? SendOutcome::Sent : SendOutcome::Unreachable;
+    }
     // activeDeviceIds는 호출 시점의 복사본이므로 호출자 락과 무관하게 읽을 수 있다. 기기 등록은 호출자가 한다.
     // cancelRequested가 서면(서버 종료) 가능한 빨리 Cancelled로 끝낸다. 호출이 끝날 때까지 살아 있어야 한다
     virtual Result<CommissionOutcome> commission(const CommissionRequest& request,

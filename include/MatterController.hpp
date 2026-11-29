@@ -59,11 +59,12 @@ public:
     // =========================================================
     // 3. 기기 제어 (제어 - Controller 역할)
     // =========================================================
-    bool turnOn(uint64_t nodeId,uint16_t endpointId);
-    bool turnOff(uint64_t nodeId,uint16_t endpointId);
+    SendOutcome turnOn(uint64_t nodeId,uint16_t endpointId);
+    SendOutcome turnOff(uint64_t nodeId,uint16_t endpointId);
 
     // 인터페이스 구현
     bool sendCommand(const std::string& deviceId, const std::string& command) override;
+    SendOutcome trySendCommand(const std::string& deviceId, const std::string& command) override;
     Result<CommissionOutcome> commission(const CommissionRequest& request,
                                          const std::unordered_set<std::string>& activeDeviceIds,
                                          const std::atomic<bool>& cancelRequested) override;
@@ -108,7 +109,9 @@ private:
                                 bool logDuration = false);
     static void logChipToolDuration(const std::vector<std::string>& subcommand, const ProcessResult& result,
                                     std::chrono::steady_clock::duration elapsed);
-    // 제어·조회용: 실패·성공 표지 없음·오류 키워드면 "OFFLINE"(오프라인 명부 갱신), 취소면 "UNKNOWN", 아니면 출력
+    // 제어·조회용: 실패·성공 표지 없음·오류 키워드면 "OFFLINE"(오프라인 명부 갱신), 취소면 "UNKNOWN",
+    // 차례를 못 얻었으면 kBusyMarker(내부 표지, 밖으로 내보내지 않음), 아니면 출력
+    static constexpr const char* kBusyMarker = "BUSY";
     std::string runChipToolCommand(const std::vector<std::string>& subcommand, const std::string& deviceId);
     ChipToolRunner& mRunner;
     SetupPinParser mParseSetupPin;

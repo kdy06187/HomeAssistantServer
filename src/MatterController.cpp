@@ -162,7 +162,8 @@ std::string MatterController::logTail(const std::string& output) {
 
 std::string MatterController::runChipToolCommand(const std::vector<std::string>& subcommand, const std::string& deviceId){
     const ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded);
-    if (result.cancelled || result.busy) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
+    if (result.busy) return kBusyMarker;      // 기기 탓이 아니다: 오프라인 명부에 올리지 않는다
+    if (result.cancelled) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
     const std::string& output = result.output;
     if (!result.ok || output.empty() || !ChipToolOutputParser::hasCommandSuccessMarker(output)) {
         std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: "
@@ -380,45 +381,43 @@ std::optional<std::string> MatterController::getDeviceSerialNumber(uint64_t node
 }
 
 // 기기 제어 Turn on
-bool MatterController::turnOn(uint64_t nodeId,uint16_t endpointId){
+SendOutcome MatterController::turnOn(uint64_t nodeId,uint16_t endpointId){
     if (isPairing(nodeId)) {
         std::cout << "[MatterController] 기기 페어링 중... 켜기 요청 스킵." << std::endl;
-        return false;
+        return SendOutcome::Unreachable;
     }
     std::cout << "[MatterController] 💡 기기 켜기 요청 (NodeID: " << nodeId << ")" << std::endl;
 
-    std::string output = runChipToolCommand({"onoff", "on", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId));
-    if (output == "OFFLINE" || output == "UNKNOWN") {
-        return false;
-    }
-
-    return true;
+    const std::string output = runChipToolCommand({"onoff", "on", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId));
+    if (output == kBusyMarker) return SendOutcome::Busy;
+    if (output == "OFFLINE" || output == "UNKNOWN") return SendOutcome::Unreachable;
+    return SendOutcome::Sent;
 }
 
 // 기기 제어 Turn off
-bool MatterController::turnOff(uint64_t nodeId,uint16_t endpointId){
+SendOutcome MatterController::turnOff(uint64_t nodeId,uint16_t endpointId){
     if (isPairing(nodeId)) {
         std::cout << "[MatterController] ⏳ 기기 페어링 중. 끄기 요청 스킵." << std::endl;
-        return false;
+        return SendOutcome::Unreachable;
     }
     std::cout << "[MatterController] 🔌 기기 끄기 요청 (NodeID: " << nodeId << ")" << std::endl;
 
-    std::string output = runChipToolCommand({"onoff", "off", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId));
-    if (output == "OFFLINE" || output == "UNKNOWN") {
-        return false;
-    }
-
-    return true;
+    const std::string output = runChipToolCommand({"onoff", "off", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId));
+    if (output == kBusyMarker) return SendOutcome::Busy;
+    if (output == "OFFLINE" || output == "UNKNOWN") return SendOutcome::Unreachable;
+    return SendOutcome::Sent;
 }
 
 // 인터페이스 구현
 bool MatterController::sendCommand(const std::string& deviceId, const std::string& command){
-    
+    return trySendCommand(deviceId, command) == SendOutcome::Sent;
+}
+SendOutcome MatterController::trySendCommand(const std::string& deviceId, const std::string& command){
     uint64_t nodeId = getNodeId(deviceId);
     if (nodeId == 0) {
         // 매핑이 없으면 0번 노드에 명령을 보내게 되므로 실행하지 않는다
         std::cerr << "[MatterController] 시리얼 매핑 없음, 명령 건너뜀: " << deviceId << std::endl;
-        return false;
+        return SendOutcome::Unreachable;
     }
 
     if(command == "ON"|| command == "TURN_ON"){
@@ -426,7 +425,7 @@ bool MatterController::sendCommand(const std::string& deviceId, const std::strin
     } else if(command == "OFF"|| command == "TURN_OFF"){
         return turnOff(nodeId,1);
     }
-    return false;
+    return SendOutcome::Unreachable;
 }
 // Matter 기기 ID(시리얼)는 페어링 뒤에야 알 수 있어 활성 ID 목록은 쓰지 않는다
 Result<CommissionOutcome> MatterController::commission(const CommissionRequest& request,
@@ -498,6 +497,7 @@ std::string MatterController::readDeviceState(const std::string& rawDeviceId, bo
     try{
         std::string output = this->runChipToolCommand({"onoff", "read", "on-off", std::to_string(nodeId), "1"}, std::to_string(nodeId));
         
+        if (output == kBusyMarker) return "UNKNOWN";  // 차례를 못 얻음: 상태를 모름(저장하지 않음)
         if (output == "OFFLINE" || output == "UNKNOWN") return output;
 
         auto onOffState = ChipToolOutputParser::parseOnOffState(output);
@@ -540,7 +540,8 @@ std::string MatterController::readActivePowerText(uint64_t nodeId, bool isManual
     std::string output = this->runChipToolCommand(
         {"electricalpowermeasurement", "read", "active-power", std::to_string(nodeId), "1"}, std::to_string(nodeId));
 
-    if (output == "OFFLINE" || output == "UNKNOWN") return output;
+    // BUSY는 그대로 돌려 두 번째 전력 조회를 건너뛰게 한다(parseEnergyReading이 502로 바꾼다)
+    if (output == kBusyMarker || output == "OFFLINE" || output == "UNKNOWN") return output;
 
     if (output.empty()) return "UNKNOWN";
 
@@ -563,7 +564,8 @@ std::string MatterController::readCumulativeEnergyText(uint64_t nodeIdValue, boo
     std::string output = this->runChipToolCommand(
         {"electricalenergymeasurement", "read", "cumulative-energy-imported", nodeId, "1"}, nodeId);
 
-    if (output == "OFFLINE" || output == "UNKNOWN") return output;
+    // BUSY는 그대로 돌려 두 번째 전력 조회를 건너뛰게 한다(parseEnergyReading이 502로 바꾼다)
+    if (output == kBusyMarker || output == "OFFLINE" || output == "UNKNOWN") return output;
 
     if (output.empty()) return "UNKNOWN";
 

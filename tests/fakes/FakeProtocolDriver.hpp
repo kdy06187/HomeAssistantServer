@@ -58,6 +58,12 @@ public:
         sentCommands.emplace_back(deviceId, command);
         return sendCommandResult;
     }
+    // busyOnSend면 실행 차례를 얻지 못한 드라이버처럼 Busy(명령은 기록하지 않음)
+    bool busyOnSend = false;
+    SendOutcome trySendCommand(const std::string& deviceId, const std::string& command) override {
+        if (busyOnSend) return SendOutcome::Busy;
+        return ProtocolDriver::trySendCommand(deviceId, command);
+    }
     Result<CommissionOutcome> commission(const CommissionRequest& request,
                                          const std::unordered_set<std::string>& activeDeviceIds,
                                          const std::atomic<bool>& cancelRequested) override {

@@ -200,10 +200,16 @@ CommandResult DeviceManager::executeHardware(const std::string& id, const std::s
     if (isShuttingDown_) {
         return CommandResult{CommandOutcome::Failed, Error{ErrorCode::Cancelled, "server shutting down"}, currentState, 0};
     }
-    if (protocolDriver->sendCommand(id, command)) {
+    const SendOutcome sent = protocolDriver->trySendCommand(id, command);
+    if (sent == SendOutcome::Sent) {
         std::string newState = (command == "ON") ? "ON" : "OFF";
         updateDeviceState(id, newState); // DB 및 서버 상태 변경
         return CommandResult{CommandOutcome::Succeeded, Error{}, newState, 0};
+    }
+    // 서버 쪽 차례(chip-tool 사용 중)를 얻지 못한 것은 기기 탓이 아니다: 502로 답하되 상태는 그대로 둔다
+    if (sent == SendOutcome::Busy) {
+        std::cerr << "[DeviceManager] 명령 건너뜀(드라이버 사용 중), 상태 유지 (" << RequestValidation::sanitizeForLog(id) << ")" << std::endl;
+        return CommandResult{CommandOutcome::Failed, Error{ErrorCode::DeviceUnreachable, "driver busy"}, currentState, 0};
     }
     // 종료 중의 실패는 취소된 호출일 수 있다. OFFLINE으로 기록하면 재시작 뒤 DB 상태가 틀어진다
     if (isShuttingDown_) {
