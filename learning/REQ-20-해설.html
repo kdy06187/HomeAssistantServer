@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REQ-20 해설 — 프로토콜 등록표</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--sub:#5b6477;--ac:#2f6fed;--code:#0f1523;--codefg:#e6edf7;--bd:#dde1e8;--ok:#2f9e5b;--bad:#d04040;--warn:#c27b12}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--card:#181d28;--fg:#e6e9ef;--sub:#9aa4b8;--ac:#6b9cff;--code:#0a0d14;--bd:#2a3142}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,"Noto Sans KR",sans-serif}
+main{max-width:940px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.8rem;margin:.4em 0 .1em}
+h2{font-size:1.25rem;margin:0 0 .6em;color:var(--ac)}
+h3{font-size:1.02rem;margin:1.1em 0 .3em}
+.lead{color:var(--sub);margin-bottom:20px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px 20px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:rgba(127,127,127,.12)}
+pre{background:var(--code);color:var(--codefg);padding:12px 14px;border-radius:8px;overflow-x:auto;font-size:.85rem;line-height:1.5}
+pre.before{border-left:4px solid var(--bad)}
+pre.after{border-left:4px solid var(--ok)}
+code{font-family:ui-monospace,Consolas,monospace}
+p code,li code,td code{background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px;font-size:.88em}
+details{border:1px solid var(--bd);border-radius:8px;padding:6px 12px;margin:8px 0}
+summary{cursor:pointer;font-weight:600}
+.q{border-left:4px solid var(--ac);padding:2px 12px;margin:10px 0}
+.warn{border-left:4px solid var(--warn);background:rgba(194,123,18,.1);padding:6px 12px;border-radius:6px;margin:10px 0}
+.wwb{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:8px 0}
+.wwb div{border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:.93rem}
+svg{width:100%;height:auto;max-width:880px}
+svg text{fill:var(--fg);font-size:13px}
+svg .b{fill:var(--card);stroke:var(--ac);stroke-width:1.5}
+svg .g{fill:rgba(47,158,91,.14);stroke:var(--ok);stroke-width:1.5}
+svg .r{fill:rgba(208,64,64,.14);stroke:var(--bad);stroke-width:1.5}
+svg .y{fill:rgba(194,123,18,.14);stroke:var(--warn);stroke-width:1.5}
+svg .l{stroke:var(--sub);stroke-width:1.5;fill:none}
+svg .ld{stroke:var(--sub);stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+svg .arrow{color:var(--sub)}
+.chg{display:inline-block;border-left:3px solid var(--warn);background:rgba(194,123,18,.12);padding:0 8px;border-radius:4px;font-size:.88em}
+</style>
+</head>
+<body>
+<main>
+<h1>REQ-20 해설 — 프로토콜 "등록표": 새 프로토콜은 드라이버 + 표 1줄 + main 1줄</h1>
+<p class="lead">커밋 e3a57fe · 42c517b · 836320c (이름 표 · 기능 표 훅 · payload 검증 훅). 학습 강도: 균형. 설계 근거: <code>docs/21_변경목록-확장구조.md</code> 4절·D3·D4·D5.</p>
+
+<section>
+<h2>1. 한눈에 보기</h2>
+<ul>
+<li><b>왜</b>: 공통 코드(DeviceManager·HTTPServer·RequestValidation)에 <code>if (type == MATTER) … else if (type == TCP_DIY)</code>가 흩어져 있어, 프로토콜이 하나 늘 때마다 여러 파일을 찾아 고쳐야 했다.</li>
+<li><b>무엇을</b>: 차이를 세 갈래로 나눴다. (1) 이름·번호는 정적 <b>표</b>, (2) "이 프로토콜은 무엇을 지원하나"는 드라이버가 <b>데이터</b>(<code>capabilities()</code>)로 답함, (3) "payload가 올바른가"는 드라이버의 <b>동작 훅</b>.</li>
+<li><b>효과</b>: 공통 코드에서 <code>ProtocolType::MATTER/TCP_DIY</code> 비교가 사라졌다(남는 곳은 <code>main.cpp</code>·<code>ProtocolType.hpp</code>뿐).</li>
+</ul>
+<table>
+<tr><th>파일</th><th>역할</th><th>변경 요약</th></tr>
+<tr><td><code>include/ProtocolType.hpp</code> · <code>src/ProtocolType.cpp</code></td><td>이름·번호 표</td><td>enum 번호 명시(DB 정수 고정), <code>kProtocolNames[]</code>, <code>protocolNameOf</code>·<code>parseProtocolName</code></td></tr>
+<tr><td><code>include/ProtocolDriver.hpp</code></td><td>드라이버 인터페이스</td><td><code>ProtocolCapabilities</code> 구조체 + <code>capabilities()</code> 훅 + <code>isValidCommissionPayload()</code> 훅(기본 거절)</td></tr>
+<tr><td><code>MatterController</code> · <code>TCPDriver</code></td><td>실제 드라이버</td><td>자기 기능 표와 payload 규칙을 재정의</td></tr>
+<tr><td><code>DeviceManager.cpp</code> · <code>HTTPServer.cpp</code></td><td>공통 코드</td><td>프로토콜 비교 대신 <code>protocolCapabilities(type).…</code> 필드를 읽는다</td></tr>
+<tr><td><code>CommissioningService.cpp</code> · <code>RequestValidation.cpp</code></td><td>등록 접수</td><td>payload 형식 검증을 <code>parseCommission</code>에서 빼 <code>submit</code> 맨 앞으로 이동</td></tr>
+</table>
+</section>
+
+<section>
+<h2>2. 흐름 그림</h2>
+<p>등록 요청 하나가 지나가는 길. 공통 코드는 "어느 프로토콜이냐"를 직접 묻지 않고 표와 훅에게 묻는다.</p>
+<svg viewBox="0 0 880 270" role="img" aria-label="등록 요청 흐름">
+<defs><marker id="a20" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#8a93a6"/></marker></defs>
+<rect class="b" x="5" y="20" width="110" height="50" rx="8"/><text x="60" y="40" text-anchor="middle">앱 요청</text><text x="60" y="57" text-anchor="middle">"TCP_DIY"</text>
+<rect class="y" x="145" y="20" width="170" height="50" rx="8"/><text x="230" y="40" text-anchor="middle">parseProtocolName</text><text x="230" y="57" text-anchor="middle">이름 표 조회</text>
+<rect class="b" x="345" y="20" width="170" height="50" rx="8"/><text x="430" y="40" text-anchor="middle">HTTPServer</text><text x="430" y="57" text-anchor="middle">capabilities 읽기</text>
+<rect class="b" x="545" y="20" width="170" height="50" rx="8"/><text x="630" y="40" text-anchor="middle">CommissioningService</text><text x="630" y="57" text-anchor="middle">submit</text>
+<rect class="g" x="545" y="120" width="170" height="50" rx="8"/><text x="630" y="140" text-anchor="middle">① isValidCommissionPayload</text><text x="630" y="157" text-anchor="middle">거절이면 400, 맨 앞</text>
+<rect class="b" x="545" y="200" width="170" height="50" rx="8"/><text x="630" y="220" text-anchor="middle">② 종료·BUSY 판정</text><text x="630" y="237" text-anchor="middle">③ commission 실행</text>
+<rect class="y" x="745" y="120" width="130" height="50" rx="8"/><text x="810" y="140" text-anchor="middle">ProtocolDriver</text><text x="810" y="157" text-anchor="middle">(Matter / TCP)</text>
+<rect class="g" x="345" y="120" width="170" height="50" rx="8"/><text x="430" y="140" text-anchor="middle">capabilities()</text><text x="430" y="157" text-anchor="middle">기능 표(데이터)</text>
+<path class="l" d="M115 45H145" marker-end="url(#a20)"/><path class="l" d="M315 45H345" marker-end="url(#a20)"/><path class="l" d="M515 45H545" marker-end="url(#a20)"/>
+<path class="l" d="M630 70V120" marker-end="url(#a20)"/><path class="l" d="M630 170V200" marker-end="url(#a20)"/>
+<path class="ld" d="M715 145H745" marker-end="url(#a20)"/><path class="ld" d="M745 160H715"/>
+<path class="ld" d="M430 70V120" marker-end="url(#a20)"/><path class="ld" d="M745 135 H 700 V 110 H 520 V 130"/>
+</svg>
+<p>검증(①)이 BUSY·종료 판정(②)보다 먼저다. 그래서 형식이 틀린 요청은 다른 등록이 진행 중이어도, 서버가 종료 중이어도 항상 400이다(D4 표).</p>
+</section>
+
+<section>
+<h2>3. 코드 해설</h2>
+
+<h3>조각 1. 이름·번호 표 (<code>include/ProtocolType.hpp</code>)</h3>
+<pre class="after"><code>enum class ProtocolType { MATTER = 0, TCP_DIY = 1, UNKNOWN = 2 };   // DB에 정수로 저장
+
+inline constexpr ProtocolName kProtocolNames[] = {
+    {ProtocolType::MATTER,  "MATTER"},
+    {ProtocolType::TCP_DIY, "TCP_DIY"},
+};   // UNKNOWN은 요청으로 받을 수 없어서 넣지 않는다</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>"이름 문자열 ↔ enum 값"의 유일한 출처. <code>protocolNameOf</code>/<code>parseProtocolName</code>이 이 표만 본다. 번호를 명시해 뒀다.</div>
+<div><b>왜</b><br>번호는 DB에 저장되므로 선언 순서를 바꿔도 값이 변하면 안 된다. 새 값은 맨 뒤 번호로 붙인다. 이름·번호는 "바뀌면 안 되는 계약 데이터"라서 실행 중 주입이 아닌 컴파일 시간 표로 뒀다(D5). 드라이버 없는 빌드·시험에서도 같다.</div>
+<div><b>빼면</b><br>이름 문자열이 if 체인으로 여러 파일에 흩어지거나, enum 순서가 바뀌는 순간 기존 DB 기기의 프로토콜이 다른 값으로 읽힌다.</div>
+</div>
+
+<h3>조각 2. 기능 표 훅 <code>capabilities()</code> (<code>include/ProtocolDriver.hpp</code>)</h3>
+<pre class="before"><code>// 전: 공통 코드가 프로토콜을 직접 비교
+if (device.protocol_type == ProtocolType::TCP_DIY &amp;&amp; !device.ip.empty()) { 응답에 ip 포함 }</code></pre>
+<pre class="after"><code>// 후: 드라이버가 데이터로 말하고, 공통 코드는 필드만 읽는다 (HTTPServer.cpp)
+if (mDeviceManager.protocolCapabilities(device.protocol_type).tracksConnectionIp
+    &amp;&amp; !device.ip.empty()) { 응답에 ip 포함 }
+
+struct ProtocolCapabilities {
+    bool tracksConnectionIp = false;  bool supportsEnergy = false;
+    bool emptyPayloadUsesServerAddress = false;
+    std::string_view reservedIdPrefix, legacyIdPrefix;      // 기본값 = 기능 없음
+};
+virtual ProtocolCapabilities capabilities() const { return {}; }</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>"이 프로토콜은 IP를 저장하나? 전력을 지원하나? 기기 ID 접두사는?" 같은 차이를 구조체 하나(기능 기술자)로 답한다.</div>
+<div><b>왜</b><br>차이마다 virtual 함수 6~7개를 만들면 인터페이스가 부풀고 가짜 드라이버마다 일일이 설정해야 한다. 구조체 하나면 새 드라이버는 상수 하나로 끝나고, 시험도 구조체를 대입하면 된다(D4). 기본값이 "기능 없음"이라 빠뜨려도 기능이 꺼지는 안전한 쪽으로 간다.</div>
+<div><b>빼면</b><br>공통 코드마다 프로토콜 비교가 다시 생기고, 새 프로토콜은 비교가 있는 모든 곳을 찾아 고쳐야 한다.</div>
+</div>
+
+<h3>조각 3. payload 검증 훅과 순서 (<code>CommissioningService::submit</code>)</h3>
+<pre class="before"><code>// 전: RequestValidation::parseCommission 안에서 프로토콜별 분기
+ok = (type == MATTER) ? isValidMatterPayload(p) : isValidTcpPayload(p);</code></pre>
+<pre class="after"><code>// 후: submit 맨 앞. 취소·BUSY 판정보다 먼저
+const auto driverIt = drivers_.find(type);
+if (driverIt == drivers_.end() || !driverIt-&gt;second-&gt;isValidCommissionPayload(request.payload))
+    return Result&lt;std::string&gt;::failure(ErrorCode::InvalidRequest, "invalid payload");
+if (cancelRequested_) return ... Cancelled ...;
+
+// ProtocolDriver 기본 구현: 거절
+virtual bool isValidCommissionPayload(const std::string&amp;) const { return false; }</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>"payload 형식이 맞나"를 드라이버가 판단한다(전략 패턴: 규칙을 갈아 끼울 수 있다). 드라이버가 없어도 400이다.</div>
+<div><b>왜</b><br>기본이 거절(fail-closed)이라 검증을 빠뜨린 새 드라이버가 형식을 모르는 값을 기기나 외부 프로그램(chip-tool 등)으로 흘려보내지 못한다. 검증을 맨 앞에 둔 건 "잘못된 요청은 언제나 400"이라는 기존 응답을 지키기 위해서다. 훅이 어긋나면 400/409/502 순서가 바뀔 수 있어서 시험 T4가 확인한다.</div>
+<div><b>빼면</b><br>기본이 "허용"이면 새 드라이버의 검증 누락이 조용히 보안 구멍이 된다. 검증을 BUSY 뒤에 두면 형식 틀린 요청이 409로 응답이 바뀐다.</div>
+</div>
+
+<h3>조각 4. 새 프로토콜 추가 = 3곳</h3>
+<pre class="after"><code>// 1) 드라이버 클래스 (capabilities + isValidCommissionPayload + 순수 가상 함수들)
+// 2) ProtocolType.hpp: enum 값 맨 뒤 번호 + 표 1줄
+//      ZIGBEE = 3,   ...   {ProtocolType::ZIGBEE, "ZIGBEE"},
+// 3) main.cpp: const std::unordered_map&lt;ProtocolType, ProtocolDriver*&gt; protocolDrivers{ ..., {ProtocolType::ZIGBEE, &amp;zigbee} };</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>식별(표)·동작(드라이버 훅)·연결(main)이 각자 한 곳에 있다.</div>
+<div><b>왜</b><br>"등록 한 줄"이 아니라 한 줄 많은 이유는 이름·번호를 컴파일 시간 계약으로 두려는 선택이다(D5). 표 줄은 enum 바로 아래라 빠뜨리기 어렵고, "모든 enum 값이 이름을 가짐" 시험도 있다. main 연결은 의존성 주입(Composition Root)이다.</div>
+<div><b>빼면(표를 빼면)</b><br>요청에서 "ZIGBEE"를 알아듣지 못해 400이 된다. main 줄을 빼면 드라이버가 없어 payload 검증이 400으로 거절한다.</div>
+</div>
+</section>
+
+<section>
+<h2>4. 용어 풀이</h2>
+<ul>
+<li><b>기능 기술자(Capability Descriptor)</b>: 객체가 "무엇을 지원하는지"를 값으로 말하는 구조체. 호출자는 값을 읽고 분기한다.</li>
+<li><b>전략 패턴(Strategy)</b>: 바뀌는 규칙(검증·변환)을 객체 안으로 넣어 호출자는 같은 방식으로 부르는 설계.</li>
+<li><b>fail-closed</b>: 모르거나 빠뜨렸을 때 허용이 아닌 거절 쪽으로 실패하는 기본 설정.</li>
+<li><b>Composition Root</b>: 객체들을 서로 연결하는 곳을 한 곳(main)에 모으는 방식.</li>
+<li><b>constexpr 표</b>: 컴파일 시간에 고정된 상수 배열. 실행 중 바뀌지 않는다.</li>
+<li><b>가상 함수 기본 구현</b>: 자식이 재정의하지 않으면 쓰이는 기본 동작. 여기서는 "기능 없음·거절".</li>
+</ul>
+</section>
+
+<section>
+<h2>5. 이해도 질문</h2>
+<div class="q"><b>Q1.</b> <code>isValidCommissionPayload</code>의 기본 구현이 <code>true</code>였다면 어떤 위험이 있나?
+<details><summary>정답</summary>검증을 빠뜨린 새 드라이버가 형식 모를 값을 그대로 기기·외부 프로그램에 보낸다. 거절이 기본이면 빠뜨림이 곧바로 시험·실행에서 드러난다(fail-closed).</details></div>
+<div class="q"><b>Q2.</b> 기능 차이를 <code>supportsEnergy()</code> 같은 virtual 함수 여러 개 대신 <code>capabilities()</code> 구조체 하나로 말하게 한 이점은?
+<details><summary>정답</summary>인터페이스가 작고, 새 드라이버는 상수 하나를 만들면 되며, 시험 가짜도 구조체 하나를 대입하면 된다. 필드가 늘어도 드라이버 인터페이스는 안 바뀐다.</details></div>
+<div class="q"><b>Q3.</b> 형식이 틀린 payload 요청이 올 때, 다른 등록이 진행 중이면 400/409 중 무엇인가? 왜 그렇게 정했나?
+<details><summary>정답</summary>400. 검증이 <code>submit</code> 맨 앞(BUSY·종료 판정 전)이라서. REQ-20 이전 응답과 같게 유지하려는 것이다.</details></div>
+</section>
+
+<section>
+<h2>6. 응용 실습</h2>
+<p class="warn">원본을 망가뜨리지 않도록 새 브랜치(<code>git switch -c practice/zigbee</code>)나 <code>learning/exercise-zigbee/</code> 사본에서 하세요. 빌드·테스트는 직접 실행하세요.</p>
+
+<h3>실습 A. 가상의 새 프로토콜 ZIGBEE 추가 순서 (빈칸 채우기)</h3>
+<p><b>목표</b>: Zigbee 드라이버를 붙일 때 고칠 곳과 순서를 빈칸으로 채운다.<br>
+<b>고칠 파일(사본에서 메모만 해도 됨)</b>: <code>include/ProtocolType.hpp</code>, <code>include/ZigbeeDriver.hpp</code>(신규), <code>src/main.cpp</code><br>
+<b>완료 기준</b>: 아래 빈칸 4개와 "빠뜨리면 무슨 일이 생기나" 3개에 답한다.</p>
+<pre><code>1. ProtocolType.hpp: enum에 ZIGBEE = ____ 추가 (번호는 ____ 번호로, 이유: ____)
+2. ProtocolType.hpp: kProtocolNames에 {ProtocolType::ZIGBEE, "____"} 한 줄
+3. ZigbeeDriver : public ProtocolDriver
+     - capabilities() 에서 ____ 만 true (예: 전력 조회 지원 시)
+     - isValidCommissionPayload() 에서 형식 검증 (안 쓰면 기본값 ____ 이라 항상 거절)
+     - 순수 가상 함수 ____개 구현 (헤더에서 = 0 인 것을 직접 세기): sendCommand, commission, ____, ____
+4. main.cpp: protocolDrivers에 {ProtocolType::ZIGBEE, &amp;____} 추가</code></pre>
+<details><summary>힌트</summary>번호는 DB에 저장된다. 4번 줄이 없으면 <code>submit</code>의 <code>drivers_.find(type)</code>이 비어 있다. 순수 가상 함수는 <code>ProtocolDriver.hpp</code>에서 <code>= 0</code>으로 끝나는 것만 센다. 기본 구현이 있는 함수(<code>trySendCommand</code>, <code>finalizeCommission</code>, <code>readEnergy</code>)는 안 센다.</details>
+<details><summary>정답</summary>
+<pre class="after"><code>1. ZIGBEE = 3 (맨 뒤 번호로. 이유: 기존 DB의 0·1·2 값이 바뀌지 않게)
+2. "ZIGBEE"
+3. supportsEnergy 등 해당 필드 / 기본값 false
+   순수 가상 함수 4개: sendCommand, commission, unpairDevice, readDeviceState
+4. &amp;zigbee (main에서 만든 인스턴스)</code></pre>
+빠뜨리면: (표) 요청의 "ZIGBEE"가 400 / (훅 미재정의) 모든 등록이 400 / (main) 드라이버 없음으로 400.
+</details>
+
+<h3>실습 B. 새 기능 필드 추가</h3>
+<p><b>목표</b>: 프로토콜마다 다른 "연결 확인 주기 사용 여부" 같은 새 차이를 <code>ProtocolCapabilities</code>에 필드로 추가한다고 가정하고, 어디를 고쳐야 하는지 나열한다.<br>
+<b>고칠 파일(나열만)</b>: <code>include/ProtocolDriver.hpp</code>, 각 드라이버, 그 값을 읽는 공통 코드<br>
+<b>완료 기준</b>: "공통 코드에 <code>ProtocolType::</code> 비교를 새로 쓰지 않고" 처리하는 3개 지점을 적는다.</p>
+<details><summary>힌트</summary>필드 추가 → 기본값 → 켜는 드라이버 → 읽는 곳 순서. 기본값은 "기능 없음"이어야 기존 동작이 안 바뀐다.</details>
+<details><summary>정답</summary>(1) <code>ProtocolCapabilities</code>에 <code>bool 필드 = false</code> 추가 (2) 해당 드라이버의 <code>capabilities()</code> 상수에서 true (3) 공통 코드는 <code>manager.protocolCapabilities(type).필드</code>만 읽는다. 완료 확인: <code>grep -n "ProtocolType::\(MATTER\|TCP_DIY\)" src/</code>가 <code>main.cpp</code>·<code>ProtocolType.hpp</code>만 보여야 한다.</details>
+</section>
+</main>
+</body>
+</html>

@@ -29,10 +29,10 @@ cd build && ./HomeAssistantCore
 
 - **프로토콜 드라이버**(`ProtocolDriver`: `TCPDriver`, `MatterController`): 하드웨어 통신. `commission`은 취소 플래그를 받고 `Result<CommissionOutcome>`을 돌려줍니다. 등록은 `DeviceManager::registerCommissioned`(활성이면 `ALREADY_REGISTERED`, 90일 안 숨김 기기면 기록을 이어받는 복구 `restored`, DB 저장 → `finalizeCommission` → 메모리 공개)가 합니다. `readEnergy`는 Matter만 구현.
 - **기기 드라이버**(`IDeviceDriver`: `PCDriver`): 하드웨어 명령 전에 실행되어 `DriverResult`로 막거나 지연. 팩토리(인자 없음)는 main에서만 `DriverManager`에 등록합니다. PC 종료 메시지는 TCPDriver의 `sendToPcAgent` — `HAC_PC_AGENT_MAC` 기기 연결에만(미설정이면 모든 연결 + 경고).
-- **결과 형식**: `Result<T>`·`Status`(`include/Result.hpp`), 명령은 `CommandResult`(`include/Command.hpp`). 기기 출력 해석은 순수 함수 `ChipToolOutputParser`·`TcpProtocol`.
+- **결과 형식**: `Result<T>`·`Status`(`include/Result.hpp`), 명령은 값 객체 `DeviceCommand`(`include/DeviceCommand.hpp`, 켜기/끄기 = `{OnOff, Set, bool}`), 결과는 `CommandResult`(`include/Command.hpp`). 기기 출력 해석은 순수 함수 `ChipToolOutputParser`·`TcpProtocol`.
 
 ### 명령·커미셔닝
-- `POST /api/control` → `DeviceManager::executeCommand` → 기기 드라이버 → 프로토콜 드라이버 → 상태 갱신. 지연(PC OFF 45초)은 `DelayedCommandScheduler`가 맡고 E2는 202 + `pendingCommand`·`delaySeconds`. 대기 중 `ON`이면 대기 OFF 취소.
+- `POST /api/control` → `DeviceManager::executeCommand` → 기기 드라이버 → 프로토콜 드라이버 → 상태 갱신. 지연(PC OFF 45초)은 `DelayedCommandScheduler`가 맡고 E2는 202 + `pendingCommand`·`delaySeconds`. 대기 중 다른 명령(`ON`)이 오면 대기 OFF 취소. 문자열 `ON`/`OFF` ↔ `DeviceCommand` 변환은 HTTP 입구(`RequestValidation::parseControlCommand`)와 프로토콜 드라이버 출구(chip-tool `onoff`·`TcpProtocol::relayValueFor`)에서만 합니다.
 - `POST /api/commission`은 비동기: 202 + `jobId`, 결과는 `GET /api/commission/{jobId}`(PENDING → RUNNING → SUCCEEDED/FAILED, 끝난 작업 1시간, 메모리에만). `CommissioningService` 작업 스레드 1개, 동시 1개(대기·실행 중이면 409 `COMMISSION_BUSY`). `payload`는 MATTER 설정 코드(수동 11·21자리 또는 QR `MT:`, chip-tool `pairing code-wifi`에 그대로 넘김 — 판별자 고정값 없음) / TCP_DIY 서버 LAN IP, 빈 값이면 앱이 접속한 서버 주소(LAN IPv4가 아니면 400). 제한 시간 MATTER 190초(페어링 180초, 실측 최대 37.2초)·TCP_DIY 약 30초.
 
 ### MatterController
@@ -46,7 +46,7 @@ cd build && ./HomeAssistantCore
 
 ### 데이터
 - SQLite. 시작 때 `user_version<1`이면 `<db>.bak-v<버전>-<UTC>`(0600) 백업 후 v1 마이그레이션(한 트랜잭션). 값은 모두 바인딩.
-- `ProtocolType`·`DriverType`은 정수로 저장되므로 기존 값의 번호·순서를 바꾸지 않습니다.
+- `ProtocolType`(이름·번호 표는 `include/ProtocolType.hpp` 한 곳)·`DriverType`은 정수로 저장되므로 기존 값의 번호·순서를 바꾸지 않습니다.
 - `is_active`만 저장되어 재시작하면 OFFLINE·UNKNOWN은 ON/OFF로 로드됩니다.
 - 삭제(E4)는 숨김(`deleted_at`) + 기기 쪽 해제(`unpaired`, unpair는 종료 코드 0만 성공). 90일 지난 숨김 기기는 주기 정리에서 기록까지 지웁니다.
 
@@ -57,7 +57,7 @@ cd build && ./HomeAssistantCore
 
 ## 드라이버 추가
 - **기기 드라이버**: `DriverType`에 값 추가(번호 유지) → `IDeviceDriver` 구현 → main에서 `DriverManager::registerDriver`로 팩토리 등록.
-- **프로토콜 드라이버**: `ProtocolDriver`를 구현하고 main에서 `registerDriver`. 기기에 메시지를 보내는 `IMessageSender`(`sendTo`·`sendToPcAgent`)는 TCP 쪽(TCPDriver)만 구현합니다.
+- **프로토콜 드라이버**: ① `ProtocolType`에 값 추가(번호 명시·유지) + `ProtocolType.hpp` 이름 표 1줄 → ② `ProtocolDriver` 구현: 명령은 `DeviceCommand`를 받아 출구에서 변환. 선택 훅 `capabilities()`(기본 기능 없음: 접속 IP·전력·빈 payload·ID 접두사)와 `isValidCommissionPayload()`(기본 거절 — 등록을 받으려면 반드시 구현) → ③ main 드라이버 표에 1줄. 공통 코드에는 프로토콜 이름 분기를 쓰지 않습니다. 기기에 메시지를 보내는 `IMessageSender`(`sendTo`·`sendToPcAgent`)는 TCP 쪽(TCPDriver)만 구현합니다.
 
 ## 저장소 규칙
 - `.gitignore`가 `build/`, `build-*/`, `db/home_assistant.db`, `config/registered_devices.txt`, `config/api_token`을 뺍니다. 그래도 스테이징은 파일을 지정해서 합니다(서브모듈 `third_party/connectedhomeip`가 수정 표시로 보일 수 있음 — 실행 권한 변경뿐, 커밋하지 않음).

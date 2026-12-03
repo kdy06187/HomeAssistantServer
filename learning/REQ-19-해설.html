@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REQ-19 해설 — DeviceCommand 값 객체</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--sub:#5b6477;--ac:#2f6fed;--code:#0f1523;--codefg:#e6edf7;--bd:#dde1e8;--ok:#2f9e5b;--bad:#d04040;--warn:#c27b12}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--card:#181d28;--fg:#e6e9ef;--sub:#9aa4b8;--ac:#6b9cff;--code:#0a0d14;--bd:#2a3142}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,"Noto Sans KR",sans-serif}
+main{max-width:940px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.8rem;margin:.4em 0 .1em}
+h2{font-size:1.25rem;margin:0 0 .6em;color:var(--ac)}
+h3{font-size:1.02rem;margin:1.1em 0 .3em}
+.lead{color:var(--sub);margin-bottom:20px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px 20px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:rgba(127,127,127,.12)}
+pre{background:var(--code);color:var(--codefg);padding:12px 14px;border-radius:8px;overflow-x:auto;font-size:.85rem;line-height:1.5}
+pre.before{border-left:4px solid var(--bad)}
+pre.after{border-left:4px solid var(--ok)}
+code{font-family:ui-monospace,Consolas,monospace}
+p code,li code,td code{background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px;font-size:.88em}
+details{border:1px solid var(--bd);border-radius:8px;padding:6px 12px;margin:8px 0}
+summary{cursor:pointer;font-weight:600}
+.q{border-left:4px solid var(--ac);padding:2px 12px;margin:10px 0}
+.warn{border-left:4px solid var(--warn);background:rgba(194,123,18,.1);padding:6px 12px;border-radius:6px;margin:10px 0}
+.wwb{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:8px 0}
+.wwb div{border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:.93rem}
+svg{width:100%;height:auto;max-width:880px}
+svg text{fill:var(--fg);font-size:13px}
+svg .b{fill:var(--card);stroke:var(--ac);stroke-width:1.5}
+svg .g{fill:rgba(47,158,91,.14);stroke:var(--ok);stroke-width:1.5}
+svg .r{fill:rgba(208,64,64,.14);stroke:var(--bad);stroke-width:1.5}
+svg .y{fill:rgba(194,123,18,.14);stroke:var(--warn);stroke-width:1.5}
+svg .l{stroke:var(--sub);stroke-width:1.5;fill:none}
+svg .ld{stroke:var(--sub);stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+svg .arrow{color:var(--sub)}
+.chg{display:inline-block;border-left:3px solid var(--warn);background:rgba(194,123,18,.12);padding:0 8px;border-radius:4px;font-size:.88em}
+</style>
+</head>
+<body>
+<main>
+<h1>REQ-19 해설 — 문자열 명령 "ON"을 값 객체 DeviceCommand로</h1>
+<p class="lead">커밋 8e4337c(값 객체·변환 함수) · 845fb70(출구 전환) · 8b5dcae(중간층 전환). 학습 강도: 균형. 설계 근거: <code>docs/21_변경목록-확장구조.md</code> 3절·D1·D2·D6·D7·D8.</p>
+
+<section>
+<h2>1. 한눈에 보기</h2>
+<ul>
+<li><b>왜</b>: 명령이 <code>"ON"</code>/<code>"OFF"</code> 문자열로 돌아다니면 오타가 실행 중에야 드러나고, 밝기 같은 새 기능을 넣을 자리가 없다.</li>
+<li><b>무엇을</b>: 명령을 <code>DeviceCommand{capability, action, value}</code> 값 객체로 바꿨다. 문자열은 <b>양 끝에서만</b> 변환한다. 들어올 때(HTTP 입구) 한 번, 나갈 때(Matter·TCP 출구) 한 번.</li>
+<li><b>효과</b>: 중간층(스케줄러·DeviceManager·PCDriver)은 문자열을 모른다. "같은 명령인가"를 필드 비교(<code>operator==</code>)로 정확히 판단한다.</li>
+</ul>
+<table>
+<tr><th>파일</th><th>역할</th><th>변경 요약</th></tr>
+<tr><td><code>include/DeviceCommand.hpp</code></td><td>값 객체</td><td>신규. enum 2개 + <code>variant&lt;bool&gt;</code> + <code>turnOn/turnOff</code> + <code>onOffTarget()</code> + <code>operator==</code></td></tr>
+<tr><td><code>src/RequestValidation.cpp</code></td><td>입구 변환</td><td><code>parseControlCommand</code> 추가: "ON"/"OFF"만 통과, 그 밖은 nullopt</td></tr>
+<tr><td><code>include/TcpProtocol.hpp</code></td><td>TCP 출구 변환</td><td><code>relayValueFor</code> 추가. 바이트 형식 <code>{"value":"ON"}</code>은 그대로</td></tr>
+<tr><td><code>src/MatterController.cpp</code></td><td>Matter 출구</td><td><code>sendCommand/trySendCommand</code>가 DeviceCommand를 받고 <code>onoff on/off</code>로 변환</td></tr>
+<tr><td><code>ProtocolDriver·IDeviceDriver·PCDriver·DriverManager·DelayedCommandScheduler·DeviceManager·HTTPServer</code></td><td>중간층</td><td>시그니처의 <code>std::string</code> 명령을 <code>DeviceCommand</code>로 교체</td></tr>
+<tr><td><code>tests/…</code></td><td>시험</td><td>가짜 드라이버가 DeviceCommand를 기록(D8). 소문자 <code>off</code> 시험은 형으로 표현 불가라 삭제</td></tr>
+</table>
+</section>
+
+<section>
+<h2>2. 흐름 그림</h2>
+<p>앱이 "끄기"를 요청하면 문자열은 입구에서 객체가 되고, 출구에서 다시 기기별 표현이 된다.</p>
+<svg viewBox="0 0 880 250" role="img" aria-label="명령 흐름">
+<defs><marker id="a19" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#8a93a6"/></marker></defs>
+<rect class="b" x="5" y="20" width="100" height="50" rx="8"/><text x="55" y="42" text-anchor="middle">앱</text><text x="55" y="58" text-anchor="middle">"OFF"</text>
+<rect class="y" x="135" y="20" width="150" height="50" rx="8"/><text x="210" y="40" text-anchor="middle">HTTPServer</text><text x="210" y="57" text-anchor="middle">parseControlCommand</text>
+<rect class="g" x="315" y="20" width="150" height="50" rx="8"/><text x="390" y="40" text-anchor="middle">DeviceCommand</text><text x="390" y="57" text-anchor="middle">{OnOff,Set,false}</text>
+<rect class="b" x="495" y="20" width="160" height="50" rx="8"/><text x="575" y="40" text-anchor="middle">DeviceManager</text><text x="575" y="57" text-anchor="middle">executeCommand</text>
+<rect class="b" x="685" y="20" width="190" height="50" rx="8"/><text x="780" y="40" text-anchor="middle">PCDriver / Scheduler</text><text x="780" y="57" text-anchor="middle">== 로 비교·가로채기</text>
+<rect class="b" x="495" y="130" width="160" height="50" rx="8"/><text x="575" y="150" text-anchor="middle">ProtocolDriver</text><text x="575" y="167" text-anchor="middle">sendCommand</text>
+<rect class="y" x="300" y="105" width="150" height="40" rx="8"/><text x="375" y="130" text-anchor="middle">Matter: onoff off</text>
+<rect class="y" x="300" y="160" width="150" height="40" rx="8"/><text x="375" y="185" text-anchor="middle">TCP: relayValueFor</text>
+<rect class="b" x="100" y="130" width="150" height="50" rx="8"/><text x="175" y="150" text-anchor="middle">기기</text><text x="175" y="167" text-anchor="middle">chip-tool / JSON 줄</text>
+<path class="l" d="M105 45H135" marker-end="url(#a19)"/><path class="l" d="M285 45H315" marker-end="url(#a19)"/><path class="l" d="M465 45H495" marker-end="url(#a19)"/><path class="l" d="M655 45H685" marker-end="url(#a19)"/>
+<path class="l" d="M575 70V130" marker-end="url(#a19)"/><path class="l" d="M495 155H450" marker-end="url(#a19)"/><path class="l" d="M300 125H260 V145 H250" marker-end="url(#a19)"/><path class="l" d="M300 180H250" marker-end="url(#a19)"/>
+<text x="440" y="235" text-anchor="middle" style="fill:var(--sub)">노랑 = 문자열 변환이 일어나는 곳(양 끝). 초록 = 값 객체. 나머지는 객체 그대로.</text>
+</svg>
+</section>
+
+<section>
+<h2>3. 코드 해설</h2>
+
+<h3>조각 1. 값 객체 DeviceCommand (<code>include/DeviceCommand.hpp</code>)</h3>
+<pre class="after"><code>enum class DeviceCapability { OnOff };
+enum class CommandAction { Set };
+using CommandValue = std::variant&lt;bool&gt;;
+
+struct DeviceCommand {
+    DeviceCapability capability; CommandAction action; CommandValue value;
+    static DeviceCommand turnOff() { return {DeviceCapability::OnOff, CommandAction::Set, false}; }
+    std::optional&lt;bool&gt; onOffTarget() const { ... }   // 켜기/끄기가 아니면 nullopt
+    friend bool operator==(const DeviceCommand&amp; a, const DeviceCommand&amp; b) { 세 필드 비교 }
+};</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>"무슨 기능(capability)을 어떻게(action) 어떤 값으로(value)"를 한 덩어리로 묶는다. 만든 뒤 바뀌지 않고, 같음은 필드 값으로 정한다(값 객체).</div>
+<div><b>왜</b><br><code>variant&lt;bool&gt;</code>: 지금 쓰는 형(켜짐/꺼짐)만 둔다. 미리 int·string을 넣으면 안 쓰는 형을 관리하게 된다(D1). 새 형은 별칭에 한 줄 추가하면 되고, 처리 안 한 곳은 <code>get_if</code> 분기에서 드러난다. <code>enum class</code>는 오타를 컴파일 오류로 잡는다(D2).</div>
+<div><b>빼면</b><br>다시 문자열로 돌아가 <code>"On"</code> 같은 오타가 실행 중에야 드러나고, 밝기 값을 실을 곳이 없다.</div>
+</div>
+
+<h3>조각 2. 양 끝에서만 변환</h3>
+<pre class="after"><code>// 입구 (RequestValidation.cpp)
+std::optional&lt;DeviceCommand&gt; parseControlCommand(const std::string&amp; text) {
+    if (text == "ON")  return DeviceCommand::turnOn();
+    if (text == "OFF") return DeviceCommand::turnOff();
+    return std::nullopt;                     // 모르는 문자열은 여기서 막힌다
+}
+// 출구 (TcpProtocol.hpp)
+inline std::optional&lt;std::string&gt; relayValueFor(const DeviceCommand&amp; command) {
+    const auto target = command.onOffTarget();
+    if (!target) return std::nullopt;        // 릴레이로 못 보내는 명령
+    return *target ? "ON" : "OFF";
+}</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>입구는 외부 문자열을 객체로, 출구는 객체를 기기가 알아듣는 표현(Matter: <code>onoff on/off</code>, TCP: <code>"value":"ON"</code>)으로 바꾼다.</div>
+<div><b>왜</b><br>문자열을 아는 코드를 두 끝에 가둬 두면 중간층은 프로토콜·API 표기가 바뀌어도 안 고친다. 한쪽만 바꾸면 되는 곳이 분명하다. 바이트 형식은 그대로라 기존 에이전트와 호환된다.</div>
+<div><b>빼면</b><br>중간 어딘가가 <code>== "ON"</code>을 또 쓰게 되고, 새 프로토콜마다 문자열 해석이 퍼진다. (845fb70에서 임시로 중간에 변환을 뒀다가 8b5dcae에서 없앤 것도 이 규칙 때문이다.)</div>
+</div>
+
+<h3>조각 3. operator==로 표현된 "대기 OFF 취소" (<code>DeviceManager.cpp</code>)</h3>
+<pre class="before"><code>// 전: 문자열 비교
+if (pendingCommand &amp;&amp; pendingCommand-&gt;command == command) return 이미_대기중;
+if (pendingCommand) scheduler_.cancel(id, "다른 명령");</code></pre>
+<pre class="after"><code>// 후: 코드 모양은 같고, == 가 DeviceCommand의 세 필드 비교다
+if (pendingCommand &amp;&amp; pendingCommand-&gt;command == command) return 이미_대기중;
+if (pendingCommand) scheduler_.cancel(id, "다른 명령");</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>45초 지연 중인 OFF가 있을 때, 같은 OFF가 또 오면 다시 예약하지 않고, 다른 명령(ON)이 오면 대기 OFF를 취소한다.</div>
+<div><b>왜</b><br>규칙 문장("대기 명령과 다른 명령이 오면 취소")이 그대로라 동작이 안 바뀐다. 다만 비교가 "문자열이 같다"에서 "capability·action·value가 모두 같다"로 정확해졌다. PCDriver의 OFF 가로채기도 <code>onOffTarget() == false</code>로 읽는다.</div>
+<div><b>빼면</b><br><code>operator==</code>가 없으면 컴파일이 안 된다. 주의: 나중에 밝기 명령이 생기면 "다른 명령"이 대기 OFF를 취소한다. 지금 규칙을 그대로 옮긴 결과이며 기능별 규칙은 그때 정한다(문서 3.4).</div>
+</div>
+
+<h3>조각 4. 범위 밖으로 둔 것: 상태 문자열</h3>
+<pre class="after"><code>// PCDriver: 이미 꺼진 기기면 막기. 상태는 여전히 문자열
+if (device.state == "OFFLINE" || device.state == "OFF") return {false, 0};</code></pre>
+<div class="wwb">
+<div><b>무엇을</b><br>명령(의도)만 객체로 바꿨고, 기기 상태(<code>"ON"/"OFF"/"OFFLINE"/"UNKNOWN"</code>)는 문자열로 남겼다.</div>
+<div><b>왜</b><br>명령은 "하라고 시킨 것", 상태는 "관찰한 것"이라 다른 개념이다. 상태까지 바꾸면 DB 저장·로드, 응답, 테스트 수백 곳이 얽혀 회귀 위험이 크다(D6). 필요하면 별도 REQ로 한다.</div>
+<div><b>빼면(함께 바꾸면)</b><br>이번 변경 범위가 몇 배로 커지고 옛 값(<code>TURN_ON</code> 등) 처리도 새로 정해야 한다.</div>
+</div>
+</section>
+
+<section>
+<h2>4. 용어 풀이</h2>
+<ul>
+<li><b>값 객체(Value Object)</b>: 신원이 아니라 안의 값으로 같음을 판단하는 불변 객체.</li>
+<li><b>variant</b>: 여러 형 중 정확히 하나를 담는 표준 타입. <code>variant&lt;bool&gt;</code>은 지금은 bool만.</li>
+<li><b>capability(기능)</b>: 기기가 하는 일의 묶음(켜고 끄기 등). Matter 클러스터 단위와 맞췄다.</li>
+<li><b>입구/출구 변환</b>: 외부 표현(문자열·프로토콜)을 내부 타입으로, 또는 그 반대로 바꾸는 경계 코드.</li>
+<li><b>nullopt</b>: <code>optional</code>이 "값 없음"일 때. 여기서는 "해석할 수 없는 명령"을 뜻한다.</li>
+<li><b>가짜 드라이버(Fake)</b>: 시험에서 실제 기기 대신 받은 명령을 기록하는 대역.</li>
+</ul>
+</section>
+
+<section>
+<h2>5. 이해도 질문</h2>
+<div class="q"><b>Q1.</b> 중간층(DeviceManager 등)에 <code>if (command == "ON")</code>을 다시 쓰면 무엇이 불편해지나? "양 끝에서만"의 이점을 한 문장으로.
+<details><summary>정답</summary>표기·프로토콜이 바뀔 때 고칠 곳이 퍼진다. 변환을 두 끝에 가두면 내부는 한 가지 타입만 안다. 중간 변환은 오타도 컴파일이 못 잡는다.</details></div>
+<div class="q"><b>Q2.</b> <code>CommandValue</code>를 <code>variant&lt;bool&gt;</code> 대신 <code>nlohmann::json</code>으로 했다면 어떤 문제가 생기나?
+<details><summary>정답</summary>도메인 타입이 JSON 라이브러리에 묶이고, 형 확인이 실행 중으로 밀린다(D1 다). variant는 컴파일 시간에 형을 검사한다.</details></div>
+<div class="q"><b>Q3.</b> 대기 중인 OFF가 있는데 ON이 오면 어떤 일이 일어나고, 그 판단은 어느 코드의 어떤 연산에 기대나?
+<details><summary>정답</summary>대기 OFF가 "다른 명령"으로 취소된다. <code>DeviceManager::executeCommand</code>의 <code>pendingCommand-&gt;command == command</code>, 즉 <code>DeviceCommand::operator==</code>.</details></div>
+</section>
+
+<section>
+<h2>6. 응용 실습</h2>
+<p class="warn">원본을 망가뜨리지 않도록 새 브랜치(<code>git switch -c practice/level</code>)나 <code>learning/exercise-level/</code> 사본에서 하세요. 이 서버에서 직접 서버 시험을 돌릴 필요는 없습니다. 빌드·테스트 명령은 직접 실행하세요.</p>
+
+<h3>실습 A. 밝기(level) 기능을 DeviceCommand에 붙이려면 어디를 고치나</h3>
+<p><b>목표</b>: "밝기 0~100으로 설정"을 나타내는 명령 객체를 만든다(HTTP 경로 연결은 하지 않아도 됨).<br>
+<b>고칠 파일</b>: <code>include/DeviceCommand.hpp</code>, <code>tests/unit/DeviceCommandTest.cpp</code><br>
+<b>완료 기준</b>: <code>DeviceCommand::setLevel(70) == DeviceCommand::setLevel(70)</code>, <code>setLevel(70) != setLevel(80)</code>, <code>setLevel(70) != turnOn()</code>, 그리고 <code>setLevel(70).onOffTarget()</code>이 nullopt. <code>toLogText</code>가 "LEVEL 70"을 돌려준다.</p>
+<details><summary>힌트 1</summary>capability 열거에 무엇이 더 필요한가? 값 형(<code>CommandValue</code>)은? 값이 0~100이면 어떤 정수형이 알맞은가?</details>
+<details><summary>힌트 2</summary><code>levelTarget()</code>을 <code>onOffTarget()</code>처럼 만들어 <code>get_if</code>로 꺼낸다. <code>toLogText</code>에 분기를 추가한다.</details>
+<details><summary>정답(부분)</summary>
+<pre class="after"><code>enum class DeviceCapability { OnOff, Level };
+using CommandValue = std::variant&lt;bool, int&gt;;
+static DeviceCommand setLevel(int percent) { return {DeviceCapability::Level, CommandAction::Set, percent}; }
+std::optional&lt;int&gt; levelTarget() const {
+    if (capability != DeviceCapability::Level || action != CommandAction::Set) return std::nullopt;
+    if (const int* p = std::get_if&lt;int&gt;(&amp;value)) return *p;
+    return std::nullopt;
+}
+// toLogText: if (auto l = command.levelTarget()) return "LEVEL " + std::to_string(*l);</code></pre>
+<code>operator==</code>는 <code>variant</code>가 형까지 비교하므로 고칠 필요가 없다. 실제로 연결하려면 입구(<code>parseControlCommand</code> 또는 새 파싱 함수, 0~100 범위 검사)와 출구(Matter <code>levelcontrol</code>, TCP 값 변환)를 각각 추가한다. 이것이 "양 끝에서만 변환"의 효과다. 그리고 "ON"이 오면 대기 중인 level 명령이 취소되는지 같은 규칙은 그때 정해야 한다(문서 3.4 참고).
+</details>
+
+<h3>실습 B. 출구가 모르는 명령을 처리하는지 확인</h3>
+<p><b>목표</b>: 실습 A 뒤 <code>relayValueFor(DeviceCommand::setLevel(70))</code>가 nullopt임을 시험으로 확인한다.<br>
+<b>고칠 파일</b>: <code>tests/unit/DeviceCommandTest.cpp</code>(사본)<br>
+<b>완료 기준</b>: 시험이 통과하고, 이때 <code>TCPDriver::sendCommand</code>가 false를 돌려주는 이유를 한 문장으로 설명할 수 있다.</p>
+<details><summary>힌트</summary><code>TCPDriver::sendCommand</code>의 첫 줄에서 <code>relayValueFor</code> 결과를 본다.</details>
+<details><summary>정답</summary><code>EXPECT_FALSE(TcpProtocol::relayValueFor(DeviceCommand::setLevel(70)).has_value());</code> 릴레이는 켜고 끄기만 알아서 <code>onOffTarget()</code>이 nullopt이면 변환 실패, 드라이버가 false로 거절한다(안 보내는 쪽이 안전).</details>
+</section>
+</main>
+</body>
+</html>
