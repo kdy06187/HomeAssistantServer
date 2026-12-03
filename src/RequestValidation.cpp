@@ -204,6 +204,12 @@ bool RequestValidation::isLanIpv4Address(const std::string& text) {
            (host >> 16) == ((169u << 8) | 254u);
 }
 
+std::optional<DeviceCommand> RequestValidation::parseControlCommand(const std::string& text) {
+    if (text == "ON") return DeviceCommand::turnOn();
+    if (text == "OFF") return DeviceCommand::turnOff();
+    return std::nullopt;
+}
+
 bool RequestValidation::isValidJobId(const std::string& jobId) {
     if (jobId.empty() || jobId.size() > 32) return false;
     return std::all_of(jobId.begin(), jobId.end(), [](char c) {

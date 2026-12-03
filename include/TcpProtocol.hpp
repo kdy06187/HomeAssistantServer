@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 #include <string>
+#include "DeviceCommand.hpp"
 #include "../src/json.hpp"
 
 // DIY 기기와 주고받는 TCP 메시지(줄바꿈으로 끝나는 JSON 한 줄).
@@ -23,6 +24,13 @@ inline bool buildCommandRequest(const std::string& command, nlohmann::json& outR
     outRequest["target"] = "RELAY";
     outRequest["value"] = command;
     return true;
+}
+
+// 릴레이 명령 값. 켜기 "ON", 끄기 "OFF", 릴레이로 보낼 수 없는 명령은 nullopt
+inline std::optional<std::string> relayValueFor(const DeviceCommand& command) {
+    const auto target = command.onOffTarget();
+    if (!target) return std::nullopt;
+    return *target ? "ON" : "OFF";
 }
 
 inline nlohmann::json buildGetStateRequest() {

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "Device.hpp"
+#include "DeviceCommand.hpp"
 #include "DriverType.hpp"
 #include "Result.hpp"
 #include "../src/httplib.h"
@@ -70,6 +71,9 @@ namespace RequestValidation {
 
     // 제어문자를 ?로 바꾸고 maxLength 바이트로 자른다(UTF-8 글자 중간은 자르지 않음)
     std::string sanitizeForLog(const std::string& text, size_t maxLength = 200);
+
+    // E2 명령 문자열을 값 객체로 바꾼다. "ON"/"OFF"만 통과(대소문자 구분), 그 밖은 nullopt
+    std::optional<DeviceCommand> parseControlCommand(const std::string& text);
 
     Result<CommissionInput> parseCommission(const nlohmann::json& body);
     Result<HistoryQuery> parseHistoryQuery(const httplib::Params& params);
