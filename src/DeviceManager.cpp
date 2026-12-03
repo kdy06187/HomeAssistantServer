@@ -103,11 +103,7 @@ std::vector<Device> DeviceManager::getAllDevices() {
     return deviceList;
 }
 std::string DeviceManager::getProtocolString(ProtocolType type) {
-    switch (type) {
-        case ProtocolType::MATTER: return "MATTER";
-        case ProtocolType::TCP_DIY: return "TCP_DIY";
-        default: return "UNKNOWN";
-    }
+    return std::string(protocolNameOf(type));
 }
 //기기 상태 업데이트
 bool DeviceManager::updateDeviceState(std::string id, std::string newState){

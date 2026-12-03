@@ -37,6 +37,7 @@ add_library(hac_core OBJECT
     src/DeviceManager.cpp
     src/ErrorMapping.cpp
     src/HTTPServer.cpp
+    src/ProtocolType.cpp
     src/RequestValidation.cpp
     src/UtcTime.cpp
     src/EnergyAggregation.cpp

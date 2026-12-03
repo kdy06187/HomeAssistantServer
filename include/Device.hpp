@@ -4,13 +4,8 @@
 #include <memory>
 #include "IDeviceDriver.hpp"
 #include "DriverType.hpp"
+#include "ProtocolType.hpp"
 class IDeviceDriver;
-// 통신 프로토콜 열거형
-enum class ProtocolType {
-    MATTER,
-    TCP_DIY,
-    UNKNOWN,
-};
 
 // 순수 데이터 보관용 기기 구조체
 struct Device {

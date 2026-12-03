@@ -109,12 +109,6 @@ FieldState readString(const nlohmann::json& body, const char* key, std::string& 
     return FieldState::ok;
 }
 
-std::optional<ProtocolType> parseProtocolType(const std::string& text) {
-    if (text == "MATTER") return ProtocolType::MATTER;
-    if (text == "TCP_DIY") return ProtocolType::TCP_DIY;
-    return std::nullopt;
-}
-
 // driverTypes 원소는 1~3만, 최대 3개, 중복 없이 허용한다(0은 보내지 않는 값).
 // 상한이 없으면 [1,1,1,…] 한 요청으로 PC 드라이버가 수천 개 붙어 OFF 한 번이 종료 메시지를 수천 번 보낸다
 bool parseDriverTypes(const nlohmann::json& value, std::vector<DriverType>& out) {
@@ -246,7 +240,7 @@ Result<CommissionInput> RequestValidation::parseCommission(const nlohmann::json&
 
     std::string protocolText;
     if (readString(body, "protocolType", protocolText) != FieldState::ok) return invalidCommission("protocolType");
-    const auto protocolType = parseProtocolType(protocolText);
+    const auto protocolType = parseProtocolName(protocolText);
     if (!protocolType) return invalidCommission("protocolType 값");
 
     CommissionInput input;

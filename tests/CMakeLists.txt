@@ -1,6 +1,7 @@
 add_executable(hac_tests
     unit/ApiAuthTest.cpp
     unit/DeviceCommandTest.cpp
+    unit/ProtocolTypeTest.cpp
     unit/AuthFailureMonitorTest.cpp
     unit/ErrorMappingTest.cpp
     unit/HttpBindAddressTest.cpp
