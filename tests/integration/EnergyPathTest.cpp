@@ -255,7 +255,7 @@ TEST_F(EnergyPathTest, SlowEnergyReadDoesNotBlockOtherRequests) {
     ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
     auto others = std::async(std::launch::async, [this] {
         return manager.getAllDevices().size() == 2 &&
-               manager.executeCommand("LAMP", "ON").outcome == CommandOutcome::Succeeded;
+               manager.executeCommand("LAMP", DeviceCommand::turnOn()).outcome == CommandOutcome::Succeeded;
     });
     const auto status = others.wait_for(std::chrono::seconds(1));
     release.set_value();

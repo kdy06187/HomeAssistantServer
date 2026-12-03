@@ -94,7 +94,7 @@ TEST_F(DeviceManagerIntegrationTest, CommissioningWithEmptyDeviceIdRegistersNoth
 TEST_F(DeviceManagerIntegrationTest, ControlSuccessSetsStateOn) {
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
 
-    EXPECT_EQ(manager.executeCommand("FAKE_1", "ON").outcome, CommandOutcome::Succeeded);
+    EXPECT_EQ(manager.executeCommand("FAKE_1", DeviceCommand::turnOn()).outcome, CommandOutcome::Succeeded);
 
     ASSERT_EQ(tcpFake.sentCommands.size(), 1u);
     EXPECT_EQ(tcpFake.sentCommands[0].second, DeviceCommand::turnOn());
@@ -108,7 +108,7 @@ TEST_F(DeviceManagerIntegrationTest, ControlFailureReturnsUnreachableAndMarksOff
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
     tcpFake.sendCommandResult = false;
 
-    const CommandResult result = manager.executeCommand("FAKE_1", "ON");
+    const CommandResult result = manager.executeCommand("FAKE_1", DeviceCommand::turnOn());
 
     EXPECT_EQ(result.outcome, CommandOutcome::Failed);
     EXPECT_EQ(result.error.code, ErrorCode::DeviceUnreachable);
@@ -119,7 +119,7 @@ TEST_F(DeviceManagerIntegrationTest, ControlFailureReturnsUnreachableAndMarksOff
 }
 
 TEST_F(DeviceManagerIntegrationTest, ControlUnknownDeviceReturnsDeviceNotFound) {
-    const CommandResult result = manager.executeCommand("NOPE", "ON");
+    const CommandResult result = manager.executeCommand("NOPE", DeviceCommand::turnOn());
 
     EXPECT_EQ(result.outcome, CommandOutcome::Failed);
     EXPECT_EQ(result.error.code, ErrorCode::DeviceNotFound);
@@ -140,7 +140,7 @@ TEST(DeviceManagerPcDriverTest, OffOnRunningPcSendsShutdownMessageAndDefersHardw
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "pc", "", "", "", {DriverType::PC_DRIVER});
     manager.updateDeviceState("FAKE_1", "ON");
 
-    const CommandResult result = manager.executeCommand("FAKE_1", "OFF");
+    const CommandResult result = manager.executeCommand("FAKE_1", DeviceCommand::turnOff());
 
     EXPECT_EQ(result.outcome, CommandOutcome::Accepted);
     EXPECT_EQ(result.delaySeconds, 45);
@@ -172,7 +172,7 @@ TEST_F(DeviceManagerIntegrationTest, RemoveDeviceUnpairsAndDeletesFromListAndDat
 
 TEST_F(DeviceManagerIntegrationTest, HealthCheckMarksOfflineDeviceInDatabase) {
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
-    manager.executeCommand("FAKE_1", "ON");
+    manager.executeCommand("FAKE_1", DeviceCommand::turnOn());
     ASSERT_EQ(findInDatabase("FAKE_1").state, "ON");
     tcpFake.stateToReturn = "OFFLINE";
 
@@ -385,9 +385,9 @@ protected:
 };
 
 TEST_F(DeviceManagerDelayedTest, OnDuringPendingOffCancelsTheOff) {
-    ASSERT_EQ(manager.executeCommand("PC", "OFF").outcome, CommandOutcome::Accepted);
+    ASSERT_EQ(manager.executeCommand("PC", DeviceCommand::turnOff()).outcome, CommandOutcome::Accepted);
 
-    const auto onResult = manager.executeCommand("PC", "ON");
+    const auto onResult = manager.executeCommand("PC", DeviceCommand::turnOn());
     elapse(std::chrono::seconds(60));
 
     EXPECT_EQ(onResult.outcome, CommandOutcome::Succeeded);
@@ -397,9 +397,9 @@ TEST_F(DeviceManagerDelayedTest, OnDuringPendingOffCancelsTheOff) {
 }
 
 TEST_F(DeviceManagerDelayedTest, SecondOffSendsShutdownMessageOnceAndReturnsRemainingSeconds) {
-    const auto first = manager.executeCommand("PC", "OFF");
+    const auto first = manager.executeCommand("PC", DeviceCommand::turnOff());
     clock.advance(std::chrono::seconds(10));
-    const auto second = manager.executeCommand("PC", "OFF");
+    const auto second = manager.executeCommand("PC", DeviceCommand::turnOff());
 
     EXPECT_EQ(first.outcome, CommandOutcome::Accepted);
     EXPECT_EQ(first.delaySeconds, 45);
@@ -409,7 +409,7 @@ TEST_F(DeviceManagerDelayedTest, SecondOffSendsShutdownMessageOnceAndReturnsRema
 }
 
 TEST_F(DeviceManagerDelayedTest, RemovingDeviceCancelsPendingCommand) {
-    manager.executeCommand("PC", "OFF");
+    manager.executeCommand("PC", DeviceCommand::turnOff());
 
     ASSERT_TRUE(manager.removeDevice("PC").ok());
     elapse(std::chrono::seconds(60));
@@ -419,7 +419,7 @@ TEST_F(DeviceManagerDelayedTest, RemovingDeviceCancelsPendingCommand) {
 }
 
 TEST_F(DeviceManagerDelayedTest, DueCommandSuccessSetsStateOff) {
-    manager.executeCommand("PC", "OFF");
+    manager.executeCommand("PC", DeviceCommand::turnOff());
     elapse(std::chrono::seconds(44));
     EXPECT_EQ(stateOf("PC"), "ON");
     EXPECT_TRUE(tcpFake.sentCommands.empty());
@@ -433,7 +433,7 @@ TEST_F(DeviceManagerDelayedTest, DueCommandSuccessSetsStateOff) {
 
 TEST_F(DeviceManagerDelayedTest, DueCommandFailureSetsStateOffline) {
     tcpFake.sendCommandResult = false;
-    manager.executeCommand("PC", "OFF");
+    manager.executeCommand("PC", DeviceCommand::turnOff());
 
     elapse(std::chrono::seconds(45));
 
@@ -444,7 +444,7 @@ TEST_F(DeviceManagerDelayedTest, FailureDuringShutdownIsCancelledAndKeepsState) 
     tcpFake.sendCommandResult = false;
     manager.beginShutdown();
 
-    const auto result = manager.executeCommand("PC", "ON");
+    const auto result = manager.executeCommand("PC", DeviceCommand::turnOn());
 
     EXPECT_EQ(result.outcome, CommandOutcome::Failed);
     EXPECT_EQ(result.error.code, ErrorCode::Cancelled);
@@ -454,7 +454,7 @@ TEST_F(DeviceManagerDelayedTest, FailureDuringShutdownIsCancelledAndKeepsState) 
 
 TEST_F(DeviceManagerDelayedTest, DueCommandFailureDuringShutdownKeepsState) {
     tcpFake.sendCommandResult = false;
-    manager.executeCommand("PC", "OFF");
+    manager.executeCommand("PC", DeviceCommand::turnOff());
     manager.beginShutdown();
 
     elapse(std::chrono::seconds(45));
@@ -498,7 +498,7 @@ TEST_F(DeviceManagerDelayedTest, OffAfterSchedulerStoppedFailsAsCancelled) {
     manager.beginShutdown();
     scheduler.stopAndCancelAll();
 
-    const auto result = manager.executeCommand("PC", "OFF");
+    const auto result = manager.executeCommand("PC", DeviceCommand::turnOff());
 
     EXPECT_EQ(result.outcome, CommandOutcome::Failed);
     EXPECT_EQ(result.error.code, ErrorCode::Cancelled);
@@ -516,7 +516,7 @@ TEST_F(DeviceManagerDelayedTest, ConcurrentRemoveScheduleAndTickAreRaceFree) {
         }
     });
     std::thread controller([&] {
-        for (int i = 0; i < 300; ++i) manager.executeCommand("PC", "OFF");
+        for (int i = 0; i < 300; ++i) manager.executeCommand("PC", DeviceCommand::turnOff());
     });
     for (int i = 0; i < 300; ++i) {
         manager.removeDevice("PC");

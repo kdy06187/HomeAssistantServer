@@ -95,7 +95,7 @@ TEST_F(LockRulesTest, RemoveDeviceDoesNotBlockOtherRequestsWhileUnpairing) {
 
     auto otherRequests = std::async(std::launch::async, [this] {
         const auto devices = manager.getAllDevices();
-        const auto control = manager.executeCommand("B", "ON");
+        const auto control = manager.executeCommand("B", DeviceCommand::turnOn());
         const auto state = manager.getDeviceState("B");
         return devices.size() == 1 && control.outcome == CommandOutcome::Succeeded && state == "ON";
     });
@@ -125,7 +125,7 @@ TEST_F(LockRulesTest, DeviceIsHiddenFromListAsSoonAsUnpairStarts) {
     ASSERT_EQ(unpairEntered.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
     EXPECT_TRUE(manager.getAllDevices().empty());
-    const auto control = manager.executeCommand("A", "ON");
+    const auto control = manager.executeCommand("A", DeviceCommand::turnOn());
     releaseUnpair.set_value();
 
     EXPECT_EQ(control.error.code, ErrorCode::DeviceNotFound);
@@ -147,7 +147,7 @@ TEST_F(LockRulesTest, ConcurrentOperationsFinishWithoutDeadlock) {
     std::vector<std::thread> workers;
     workers.emplace_back([&] {
         waitStart();
-        for (int i = 0; i < kIterations; ++i) manager.executeCommand(ids[i % ids.size()], i % 2 ? "ON" : "OFF");
+        for (int i = 0; i < kIterations; ++i) manager.executeCommand(ids[i % ids.size()], i % 2 ? DeviceCommand::turnOn() : DeviceCommand::turnOff());
     });
     workers.emplace_back([&] {
         waitStart();
@@ -186,7 +186,7 @@ TEST_F(LockRulesTest, ConcurrentOperationsFinishWithoutDeadlock) {
     // 끝난 뒤에도 맵과 DB가 정상 동작하는지 확인
     EXPECT_EQ(manager.getAllDevices().size(), ids.size() + 1);
     EXPECT_EQ(database.loadActiveDevices().size(), ids.size() + 1);
-    EXPECT_EQ(manager.executeCommand("D0", "ON").outcome, CommandOutcome::Succeeded);
+    EXPECT_EQ(manager.executeCommand("D0", DeviceCommand::turnOn()).outcome, CommandOutcome::Succeeded);
 }
 
 // 이력 조회·집계·정리가 헬스체크 기록·삭제와 동시에 돌아도 교착·충돌 없이 끝난다
@@ -256,13 +256,13 @@ TEST_F(LockRulesTest, SlowHardwareCallDoesNotBlockOtherDevices) {
 
         auto slowCall = std::async(std::launch::async, [this, useReadState] {
             if (useReadState) manager.getDeviceState("SLOW");
-            else manager.executeCommand("SLOW", "ON");
+            else manager.executeCommand("SLOW", DeviceCommand::turnOn());
         });
         ASSERT_EQ(entered.get_future().wait_for(std::chrono::seconds(3)), std::future_status::ready);
 
         auto otherRequests = std::async(std::launch::async, [this] {
             const auto devices = manager.getAllDevices();
-            const auto control = manager.executeCommand("FAST", "ON");
+            const auto control = manager.executeCommand("FAST", DeviceCommand::turnOn());
             return devices.size() == 2 && control.outcome == CommandOutcome::Succeeded;
         });
         const auto status = otherRequests.wait_for(kResponsiveLimit);
@@ -332,16 +332,16 @@ TEST_F(LockRulesTest, UnpairExceptionStillLeavesDeviceDeletedFromDatabase) {
 // ---- 명령 결과의 state는 응답에 바로 쓰는 값이다 ----
 
 TEST_F(LockRulesTest, CommandResultStateIsUnknownForMissingDevice) {
-    const auto result = manager.executeCommand("NOPE", "ON");
+    const auto result = manager.executeCommand("NOPE", DeviceCommand::turnOn());
     EXPECT_EQ(result.error.code, ErrorCode::DeviceNotFound);
     EXPECT_EQ(result.state, "UNKNOWN");
 }
 
 TEST_F(LockRulesTest, CommandResultStateIsNewStateOnSuccessAndOfflineOnFailure) {
     addTcpDevice("A");
-    EXPECT_EQ(manager.executeCommand("A", "ON").state, "ON");
+    EXPECT_EQ(manager.executeCommand("A", DeviceCommand::turnOn()).state, "ON");
     tcpFake.sendCommandResult = false;
-    EXPECT_EQ(manager.executeCommand("A", "OFF").state, "OFFLINE");
+    EXPECT_EQ(manager.executeCommand("A", DeviceCommand::turnOff()).state, "OFFLINE");
 }
 
 TEST_F(LockRulesTest, CommandResultStateIsCurrentStateWhenBlocked) {
@@ -351,7 +351,7 @@ TEST_F(LockRulesTest, CommandResultStateIsCurrentStateWhenBlocked) {
     manager.addDevice("PC", "pc", ProtocolType::TCP_DIY, {DriverType::PC_DRIVER});
     manager.updateDeviceState("PC", "OFF");
 
-    const auto result = manager.executeCommand("PC", "OFF");
+    const auto result = manager.executeCommand("PC", DeviceCommand::turnOff());
 
     EXPECT_EQ(result.error.code, ErrorCode::CommandBlocked);
     EXPECT_EQ(result.state, "OFF");
@@ -363,7 +363,7 @@ TEST_F(LockRulesTest, CommandResultStateIsCurrentStateWhenProtocolDriverMissing)
     CommissioningService bareManagerCommissioning{bareManager, {}, clock};
     bareManager.addDevice("BARE", "bare", ProtocolType::TCP_DIY, {});
 
-    const auto result = bareManager.executeCommand("BARE", "ON");
+    const auto result = bareManager.executeCommand("BARE", DeviceCommand::turnOn());
 
     EXPECT_EQ(result.error.code, ErrorCode::Internal);
     EXPECT_EQ(result.state, "UNKNOWN");
@@ -385,7 +385,7 @@ TEST(LockRulesDelayedTest, CommandResultStateIsCurrentStateWhenDelayed) {
     manager.addDevice("PC", "pc", ProtocolType::TCP_DIY, {DriverType::PC_DRIVER});
     manager.updateDeviceState("PC", "ON");
 
-    const auto result = manager.executeCommand("PC", "OFF");
+    const auto result = manager.executeCommand("PC", DeviceCommand::turnOff());
 
     EXPECT_EQ(result.outcome, CommandOutcome::Accepted);
     EXPECT_EQ(result.state, "ON");

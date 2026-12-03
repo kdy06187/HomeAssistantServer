@@ -48,7 +48,7 @@ protected:
 
     void expectOffIsDeferredWithOneShutdownMessage(const std::string& id) {
         ASSERT_TRUE(manager.updateDeviceState(id, "ON"));
-        const CommandResult result = manager.executeCommand(id, "OFF");
+        const CommandResult result = manager.executeCommand(id, DeviceCommand::turnOff());
         EXPECT_EQ(result.outcome, CommandOutcome::Accepted);
         EXPECT_EQ(result.delaySeconds, 45);
         ASSERT_EQ(pcMessageSink.pcAgentMessages.size(), 1u);

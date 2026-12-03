@@ -11,5 +11,5 @@ public:
     PCDriver(IMessageSender* pc_messenger);
     // OnTurnOff 대신 단일 진입점 사용: 
     // 드라이버가 명령을 가로챘다면 true, 관여하지 않는다면 false를 반환
-    DriverResult handleCommand(const Device& device, const std::string& command) override;
+    DriverResult handleCommand(const Device& device, const DeviceCommand& command) override;
 };

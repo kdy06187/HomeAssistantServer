@@ -127,7 +127,7 @@ bool DeviceManager::updateDeviceState(std::string id, std::string newState){
 
 // 기기 제어
 // 반환하는 state는 응답에 그대로 쓰는 "명령 처리 후 상태"다(미등록은 UNKNOWN, 하드웨어를 안 건드렸으면 현재 상태)
-CommandResult DeviceManager::executeCommand(std::string id, std::string command){
+CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceCommand& command){
     Device targetDevice;
     ProtocolDriver* protocolDriver = nullptr;
     // 기기와 프로토콜 드라이버를 락 안에서 복사해 두고, 드라이버 호출은 모두 락 밖에서 한다
@@ -192,7 +192,7 @@ bool DeviceManager::isRegistered(const std::string& id) {
     return devices_.count(id) > 0;
 }
 
-CommandResult DeviceManager::executeHardware(const std::string& id, const std::string& command,
+CommandResult DeviceManager::executeHardware(const std::string& id, const DeviceCommand& command,
                                              ProtocolDriver* protocolDriver, const std::string& currentState) {
     if (!protocolDriver) {
         std::cerr << "[DeviceManager] 에러 : 프로토콜 드라이버를 찾을 수 없습니다\n";
@@ -201,14 +201,11 @@ CommandResult DeviceManager::executeHardware(const std::string& id, const std::s
     if (isShuttingDown_) {
         return CommandResult{CommandOutcome::Failed, Error{ErrorCode::Cancelled, "server shutting down"}, currentState, 0};
     }
-    // 중간층이 아직 문자열이라 여기서 임시로 변환한다(입구 검증을 통과한 값만 온다)
-    const auto parsedCommand = RequestValidation::parseControlCommand(command);
-    if (!parsedCommand) {
-        return CommandResult{CommandOutcome::Failed, Error{ErrorCode::Internal, "unsupported command"}, currentState, 0};
-    }
-    const SendOutcome sent = protocolDriver->trySendCommand(id, *parsedCommand);
+    const SendOutcome sent = protocolDriver->trySendCommand(id, command);
     if (sent == SendOutcome::Sent) {
-        std::string newState = (command == "ON") ? "ON" : "OFF";
+        // 켜기/끄기가 아닌 명령은 상태를 바꾸지 않는다
+        const auto target = command.onOffTarget();
+        const std::string newState = target ? (*target ? "ON" : "OFF") : currentState;
         updateDeviceState(id, newState); // DB 및 서버 상태 변경
         return CommandResult{CommandOutcome::Succeeded, Error{}, newState, 0};
     }

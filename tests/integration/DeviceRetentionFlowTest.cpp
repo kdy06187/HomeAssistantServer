@@ -141,7 +141,7 @@ TEST_F(DeviceRetentionFlowTest, DatabaseFailureRestoresDeviceAndReturnsInternal)
 // DB 숨김이 실패해 되돌릴 때는 대기 중이던 지연 명령도 그대로 남아야 한다
 TEST_F(DeviceRetentionFlowTest, DatabaseFailureKeepsPendingDelayedCommand) {
     addPlug("PLUG");
-    ASSERT_TRUE(scheduler.schedule("PLUG", "OFF", std::chrono::seconds(45), [] {}));
+    ASSERT_TRUE(scheduler.schedule("PLUG", DeviceCommand::turnOff(), std::chrono::seconds(45), [] {}));
     RawConnection raw(dbPath_);
     raw.exec("CREATE TRIGGER block_hide BEFORE UPDATE OF deleted_at ON devices "
              "BEGIN SELECT RAISE(ABORT, 'blocked'); END;");
@@ -153,7 +153,7 @@ TEST_F(DeviceRetentionFlowTest, DatabaseFailureKeepsPendingDelayedCommand) {
 
 TEST_F(DeviceRetentionFlowTest, SuccessfulRemoveCancelsPendingDelayedCommand) {
     addPlug("PLUG");
-    ASSERT_TRUE(scheduler.schedule("PLUG", "OFF", std::chrono::seconds(45), [] {}));
+    ASSERT_TRUE(scheduler.schedule("PLUG", DeviceCommand::turnOff(), std::chrono::seconds(45), [] {}));
 
     ASSERT_TRUE(manager.removeDevice("PLUG").ok());
 

@@ -8,6 +8,7 @@
 #include "DriverType.hpp"
 #include "IDeviceDriver.hpp"
 #include "Device.hpp"
+#include "DeviceCommand.hpp"
 
 class DriverManager {
 public:
@@ -39,7 +40,7 @@ public:
     }
 
     // 3. 기기에 부착된 드라이버들을 순회하며 제어 명령 실행을 지시
-    DriverResult executeDriversForDevice(const Device& device, const std::string& command) {
+    DriverResult executeDriversForDevice(const Device& device, const DeviceCommand& command) {
         DriverResult finalResult = { true, 0 };
 
         for (const auto& driver : device.attached_drivers) {

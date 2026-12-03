@@ -8,10 +8,10 @@
 
 PCDriver::PCDriver(IMessageSender* sender) : pc_messenger_(sender) {}
 
-DriverResult PCDriver::handleCommand(const Device& device, const std::string& command){
-    std::cout << "[PCDriver] 명령 수신: " << command << " (Device ID: " << device.id << ")\n";
+DriverResult PCDriver::handleCommand(const Device& device, const DeviceCommand& command){
+    std::cout << "[PCDriver] 명령 수신: " << toLogText(command) << " (Device ID: " << device.id << ")\n";
     // OFF 명령일 때만 가로채서 특수 시퀀스 실행
-    if (command == "OFF") {
+    if (command.onOffTarget() == false) {
         if (device.state == "OFFLINE" || device.state == "OFF") { 
             std::cout << "[PCDriver] 이미 꺼져있으므로 명령을 무시합니다.\n";
             return { false, 0 }; // 0초 대기

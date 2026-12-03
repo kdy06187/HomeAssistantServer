@@ -25,7 +25,7 @@ DelayedCommandScheduler::~DelayedCommandScheduler() {
     stopAndCancelAll();
 }
 
-bool DelayedCommandScheduler::schedule(const std::string& deviceId, const std::string& command,
+bool DelayedCommandScheduler::schedule(const std::string& deviceId, const DeviceCommand& command,
                                        std::chrono::milliseconds delay, Task task) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -33,7 +33,7 @@ bool DelayedCommandScheduler::schedule(const std::string& deviceId, const std::s
         entries_[deviceId] = Entry{command, clock_.steadyNow() + delay, std::move(task)};
     }
     wakeUp_.notify_all(); // 새 작업이 더 이른 만기일 수 있다
-    std::cout << "[Scheduler] 지연 " << command << " 예약: " << deviceId << ", 실행 예정 "
+    std::cout << "[Scheduler] 지연 " << toLogText(command) << " 예약: " << deviceId << ", 실행 예정 "
               << formatClockTime(clock_.utcNow() + delay) << "(" << std::chrono::ceil<std::chrono::seconds>(delay).count() << "초 뒤)" << std::endl;
     return true;
 }
@@ -55,7 +55,7 @@ bool DelayedCommandScheduler::cancel(const std::string& deviceId, const std::str
         entries_.erase(it);
     }
     wakeUp_.notify_all();
-    std::cout << "[Scheduler] 지연 " << removed.command << " 취소: " << deviceId << ", "
+    std::cout << "[Scheduler] 지연 " << toLogText(removed.command) << " 취소: " << deviceId << ", "
               << formatClockTime(clock_.utcNow()) << " (사유: " << reason << ")" << std::endl;
     return true;
 }
@@ -64,7 +64,7 @@ void DelayedCommandScheduler::tick(std::chrono::steady_clock::time_point now) {
     // 한 번에 하나씩 꺼낸다: 정지가 시작되면 같은 시점에 만기였던 나머지는 실행하지 않는다
     while (true) {
         std::string deviceId;
-        std::string command;
+        std::optional<DeviceCommand> command;
         Task task;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -82,7 +82,7 @@ void DelayedCommandScheduler::tick(std::chrono::steady_clock::time_point now) {
             ++runningTasks_;
         }
 
-        std::cout << "[Scheduler] 지연 " << command << " 실행: " << deviceId << ", "
+        std::cout << "[Scheduler] 지연 " << toLogText(*command) << " 실행: " << deviceId << ", "
                   << formatClockTime(clock_.utcNow()) << std::endl;
         try {
             task(); // 락 밖: 작업이 chip-tool을 부르거나 다시 schedule해도 막히지 않는다
@@ -119,7 +119,7 @@ void DelayedCommandScheduler::stopAndCancelAll() {
         }
     }
     for (const auto& item : cancelled) {
-        std::cout << "[Scheduler] 지연 " << item.second.command << " 취소: " << item.first << ", "
+        std::cout << "[Scheduler] 지연 " << toLogText(item.second.command) << " 취소: " << item.first << ", "
                   << formatClockTime(clock_.utcNow()) << " (사유: 서버 종료)" << std::endl;
     }
     wakeUp_.notify_all();

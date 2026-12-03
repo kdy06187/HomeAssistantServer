@@ -93,7 +93,7 @@ public:
     // 숨긴 시각부터 복구 기간(kRetentionDays) 안이면 true. 시각을 읽지 못하면 기록을 지우지 않도록 true
     static bool isWithinRestorePeriod(const std::string& deletedAtUtc, std::chrono::system_clock::time_point now);
     // 디바이스 제어 API - 디바이스 ID와 명령을 받아 해당 디바이스를 제어
-    CommandResult executeCommand(std::string id, std::string command);
+    CommandResult executeCommand(const std::string& id, const DeviceCommand& command);
     // 숨김 삭제. 없는(이미 숨긴) 기기는 DeviceNotFound, 숨김 저장 실패는 Internal(기기는 그대로 남는다)
     Result<DeleteOutcome> removeDevice(const std::string& id);
     std::unordered_set<std::string> activeDeviceIds();
@@ -121,7 +121,7 @@ public:
 private:
     bool isRegistered(const std::string& id);
     // 드라이버에 명령을 보내고 결과에 따라 상태를 갱신한다. 즉시 실행과 지연 만기 실행이 함께 쓴다
-    CommandResult executeHardware(const std::string& id, const std::string& command,
+    CommandResult executeHardware(const std::string& id, const DeviceCommand& command,
                                   ProtocolDriver* protocolDriver, const std::string& currentState);
     static bool supportsEnergy(ProtocolType type);
     // 락 밖에서 부른다. 실패·예외는 false

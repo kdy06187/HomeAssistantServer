@@ -1,5 +1,6 @@
 #pragma once
 #include "Device.hpp"
+#include "DeviceCommand.hpp"
 #include <string>
 // 순환 참조(Circular Reference) 방지를 위한 전방 선언
 class Device;
@@ -14,5 +15,5 @@ public:
     virtual ~IDeviceDriver() = default;
 
     // 디바이스 명령을 처리하는 가상 함수
-    virtual DriverResult handleCommand(const Device& device, const std::string& command) = 0;
+    virtual DriverResult handleCommand(const Device& device, const DeviceCommand& command) = 0;
 };

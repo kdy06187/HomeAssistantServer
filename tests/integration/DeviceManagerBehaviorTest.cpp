@@ -178,7 +178,7 @@ TEST_F(DeviceManagerBehaviorTest, HealthCheckRecordsEnergyOnlyForOnlineMatterDev
 // 예전에는 UNKNOWN이면 DB를 OFF(0)로 덮었다. 이제 "모름"은 저장된 상태를 바꾸지 않는다
 TEST_F(DeviceManagerBehaviorTest, HealthCheckUnknownStateKeepsDatabaseState) {
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
-    manager.executeCommand("FAKE_1", "ON");
+    manager.executeCommand("FAKE_1", DeviceCommand::turnOn());
     ASSERT_EQ(dbState("FAKE_1"), "ON");
     tcpFake.stateToReturn = "UNKNOWN";
 
@@ -192,7 +192,7 @@ TEST_F(DeviceManagerBehaviorTest, HealthCheckExceptionOnOneDeviceDoesNotSkipTheO
     commissionVia(manager, &matterFake, ProtocolType::MATTER, "plug", "");
     tcpFake.commissionResult = Result<CommissionOutcome>::success(CommissionOutcome{"T_1"});
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
-    manager.executeCommand("T_1", "ON");
+    manager.executeCommand("T_1", DeviceCommand::turnOn());
     matterFake.throwOnReadState = true;
     tcpFake.stateToReturn = "OFFLINE";
 
@@ -268,7 +268,7 @@ TEST_F(DeviceManagerBehaviorTest, BusyDriverFailsCommandWithoutMarkingDeviceOffl
     ASSERT_TRUE(manager.updateDeviceState("SN-1", "ON"));
     matterFake.busyOnSend = true;
 
-    const CommandResult result = manager.executeCommand("SN-1", "OFF");
+    const CommandResult result = manager.executeCommand("SN-1", DeviceCommand::turnOff());
     EXPECT_EQ(result.outcome, CommandOutcome::Failed);
     EXPECT_EQ(result.error.code, ErrorCode::DeviceUnreachable);
     EXPECT_EQ(result.state, "ON");
@@ -279,7 +279,7 @@ TEST_F(DeviceManagerBehaviorTest, BusyDriverFailsCommandWithoutMarkingDeviceOffl
     // 기기가 정말 응답하지 않으면 지금처럼 OFFLINE
     matterFake.busyOnSend = false;
     matterFake.sendCommandResult = false;
-    EXPECT_EQ(manager.executeCommand("SN-1", "OFF").state, "OFFLINE");
+    EXPECT_EQ(manager.executeCommand("SN-1", DeviceCommand::turnOff()).state, "OFFLINE");
 }
 
 // 14b-6 R2: 같은 기기 전력 조회가 오래 걸리면 뒤 조회는 상한만 기다리고 502(쌓여서 HTTP 작업 스레드를 묶지 않음)

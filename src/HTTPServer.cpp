@@ -24,11 +24,6 @@
 using json = nlohmann::json;
 
 namespace {
-    // REST로 받을 수 있는 명령. PCDriver의 종료 메시지는 이 경로를 거치지 않아 영향이 없다.
-    bool isAllowedControlCommand(const std::string& command) {
-        return command == "ON" || command == "OFF";
-    }
-
     // 기기 호출이 서버 종료로 취소되면 앱에는 "기기 응답 없음"(502)으로 알린다.
     // Cancelled의 기본 매핑(200)은 등록 작업 조회 본문 안에 넣는 용도라, 그대로 쓰면 성공 상태 코드로 나간다
     ErrorCode deviceCallErrorCode(ErrorCode code) {
@@ -385,13 +380,14 @@ ApiResponse HTTPServer::handleControlDevice(const std::string& requestBody){
     const auto deviceId = body ? readStringField(*body, "deviceId") : std::nullopt;
     const auto command = body ? readStringField(*body, "command") : std::nullopt;
     if (!deviceId || !command || !RequestValidation::isValidBodyDeviceId(*deviceId)) return ApiResponse::error(ErrorCode::InvalidRequest);
-    if (!isAllowedControlCommand(*command)) {
+    const auto deviceCommand = RequestValidation::parseControlCommand(*command);
+    if (!deviceCommand) {
         std::cerr << "[HTTPServer] 허용되지 않은 명령 거부: " << RequestValidation::sanitizeForLog(*deviceId) << std::endl;
         return ApiResponse::error(ErrorCode::InvalidRequest);
     }
     std::cout << "[HTTPServer] 제어(POST) 요청: 기기 " << RequestValidation::sanitizeForLog(*deviceId)
               << ", 명령 " << *command << std::endl;
-    const CommandResult result = mDeviceManager.executeCommand(*deviceId, *command);
+    const CommandResult result = mDeviceManager.executeCommand(*deviceId, *deviceCommand);
     return controlResponseFor(result, *deviceId, *command);
 }
 

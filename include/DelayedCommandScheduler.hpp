@@ -8,11 +8,12 @@
 #include <thread>
 #include <unordered_map>
 #include "Clock.hpp"
+#include "DeviceCommand.hpp"
 
 // 지연 명령(PC OFF 45초 등)을 기기당 최대 1개씩 들고 있다가 만기에 실행한다.
 // 표는 mutex_ 안에서 메모리만 다루고, 만기 작업은 표에서 꺼낸 뒤 락 밖에서 실행한다.
 struct PendingCommand {
-    std::string command;
+    DeviceCommand command;
     int remainingSeconds = 0; // 올림. 만기가 지났어도 아직 실행 전이면 0
 };
 
@@ -29,7 +30,7 @@ public:
     DelayedCommandScheduler& operator=(const DelayedCommandScheduler&) = delete;
 
     // 이미 그 기기의 대기 작업이 있거나 정지 뒤면 false(기존 작업은 그대로)
-    bool schedule(const std::string& deviceId, const std::string& command,
+    bool schedule(const std::string& deviceId, const DeviceCommand& command,
                   std::chrono::milliseconds delay, Task task);
     std::optional<PendingCommand> pending(const std::string& deviceId);
     // 대기 작업이 있어 취소했으면 true. reason은 로그에만 쓴다
@@ -44,7 +45,7 @@ public:
 
 private:
     struct Entry {
-        std::string command;
+        DeviceCommand command;
         std::chrono::steady_clock::time_point dueAt;
         Task task;
     };
