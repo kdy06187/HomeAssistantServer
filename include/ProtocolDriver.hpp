@@ -1,4 +1,5 @@
 #pragma once
+#include "DeviceCommand.hpp"
 #include "Result.hpp"
 #include <atomic>
 #include <cstdint>
@@ -37,9 +38,9 @@ class ProtocolDriver {
 public:
     virtual ~ProtocolDriver() = default;
 
-    virtual bool sendCommand(const std::string& deviceId, const std::string& command) = 0;
+    virtual bool sendCommand(const std::string& deviceId, const DeviceCommand& command) = 0;
     // 결과를 셋으로 나눠 돌려준다. 기본은 sendCommand의 성공·실패만 본다(Busy가 없는 드라이버)
-    virtual SendOutcome trySendCommand(const std::string& deviceId, const std::string& command) {
+    virtual SendOutcome trySendCommand(const std::string& deviceId, const DeviceCommand& command) {
         return sendCommand(deviceId, command) ? SendOutcome::Sent : SendOutcome::Unreachable;
     }
     // activeDeviceIds는 호출 시점의 복사본이므로 호출자 락과 무관하게 읽을 수 있다. 기기 등록은 호출자가 한다.

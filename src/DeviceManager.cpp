@@ -201,7 +201,12 @@ CommandResult DeviceManager::executeHardware(const std::string& id, const std::s
     if (isShuttingDown_) {
         return CommandResult{CommandOutcome::Failed, Error{ErrorCode::Cancelled, "server shutting down"}, currentState, 0};
     }
-    const SendOutcome sent = protocolDriver->trySendCommand(id, command);
+    // 중간층이 아직 문자열이라 여기서 임시로 변환한다(입구 검증을 통과한 값만 온다)
+    const auto parsedCommand = RequestValidation::parseControlCommand(command);
+    if (!parsedCommand) {
+        return CommandResult{CommandOutcome::Failed, Error{ErrorCode::Internal, "unsupported command"}, currentState, 0};
+    }
+    const SendOutcome sent = protocolDriver->trySendCommand(id, *parsedCommand);
     if (sent == SendOutcome::Sent) {
         std::string newState = (command == "ON") ? "ON" : "OFF";
         updateDeviceState(id, newState); // DB 및 서버 상태 변경

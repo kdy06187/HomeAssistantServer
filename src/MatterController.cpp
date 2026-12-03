@@ -428,10 +428,10 @@ SendOutcome MatterController::turnOff(uint64_t nodeId,uint16_t endpointId){
 }
 
 // 인터페이스 구현
-bool MatterController::sendCommand(const std::string& deviceId, const std::string& command){
+bool MatterController::sendCommand(const std::string& deviceId, const DeviceCommand& command){
     return trySendCommand(deviceId, command) == SendOutcome::Sent;
 }
-SendOutcome MatterController::trySendCommand(const std::string& deviceId, const std::string& command){
+SendOutcome MatterController::trySendCommand(const std::string& deviceId, const DeviceCommand& command){
     uint64_t nodeId = getNodeId(deviceId);
     if (nodeId == 0) {
         // 매핑이 없으면 0번 노드에 명령을 보내게 되므로 실행하지 않는다
@@ -439,12 +439,9 @@ SendOutcome MatterController::trySendCommand(const std::string& deviceId, const 
         return SendOutcome::Unreachable;
     }
 
-    if(command == "ON"|| command == "TURN_ON"){
-        return turnOn(nodeId,1);
-    } else if(command == "OFF"|| command == "TURN_OFF"){
-        return turnOff(nodeId,1);
-    }
-    return SendOutcome::Unreachable;
+    const auto target = command.onOffTarget();
+    if (!target) return SendOutcome::Unreachable;
+    return *target ? turnOn(nodeId, 1) : turnOff(nodeId, 1);
 }
 // Matter 기기 ID(시리얼)는 페어링 뒤에야 알 수 있어 활성 ID 목록은 쓰지 않는다
 Result<CommissionOutcome> MatterController::commission(const CommissionRequest& request,

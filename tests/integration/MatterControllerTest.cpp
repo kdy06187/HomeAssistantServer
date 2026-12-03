@@ -118,7 +118,7 @@ protected:
 // ---- 인자·제한 시간 ----
 
 TEST_F(MatterControllerTest, ControlPassesArgumentArrayWithConfiguredPathAndTimeout) {
-    EXPECT_TRUE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_TRUE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
     const auto calls = runner.callsSnapshot();
     ASSERT_EQ(calls.size(), 1u);
     EXPECT_EQ(calls[0].args, (std::vector<std::string>{kChipTool, "onoff", "on", "101", "1", "--storage-directory", storagePath_}));
@@ -128,7 +128,7 @@ TEST_F(MatterControllerTest, ControlPassesArgumentArrayWithConfiguredPathAndTime
 
 TEST_F(MatterControllerTest, ControlFailureMarksOfflineAndAutomaticReadIsSkipped) {
     runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
-    EXPECT_FALSE(controller->sendCommand("SN-1", "OFF"));
+    EXPECT_FALSE(controller->sendCommand("SN-1", DeviceCommand::turnOff()));
 
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");  // 오프라인 명부 → chip-tool 생략
     EXPECT_EQ(runner.callsSnapshot().size(), 1u);
@@ -182,8 +182,8 @@ TEST_F(MatterControllerTest, EveryChipToolCallUsesStorageDirectory) {
         if (startsWith(sub, {"electricalenergymeasurement"})) return FakeChipToolOutput::ok("Energy: 2000");
         return FakeChipToolOutput::ok("");
     };
-    EXPECT_TRUE(controller->sendCommand("SN-1", "ON"));
-    EXPECT_TRUE(controller->sendCommand("SN-1", "OFF"));
+    EXPECT_TRUE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
+    EXPECT_TRUE(controller->sendCommand("SN-1", DeviceCommand::turnOff()));
     controller->readDeviceState("SN-1", true);
     controller->readEnergy("SN-1");
     ASSERT_TRUE(controller->commission(CommissionRequest{"plug", kGoodCode, "wifi", "pw"}, {}, kNotCancelled).ok());
@@ -251,7 +251,7 @@ TEST_F(MatterControllerTest, CommissionPairsReadsSerialAndSavesMapping) {
     EXPECT_FALSE(controller->isPairing(std::stoull(nodeId)));
     controller->finalizeCommission(*outcome.value, true);  // 서버 등록이 확정된 뒤 매핑을 쓴다
     EXPECT_NE(readConfig().find("SN-NEW," + nodeId + "\n"), std::string::npos);
-    EXPECT_TRUE(controller->sendCommand("SN-NEW", "ON"));
+    EXPECT_TRUE(controller->sendCommand("SN-NEW", DeviceCommand::turnOn()));
     EXPECT_EQ(runner.callsSnapshot().back().args[3], nodeId);
 }
 
@@ -368,7 +368,7 @@ TEST_F(MatterControllerTest, SlowCommandsLogDurationWithoutArguments) {
     };
     testing::internal::CaptureStdout();
     ASSERT_TRUE(controller->commission(CommissionRequest{"plug", kGoodCode, "home wifi", "password1"}, {}, kNotCancelled).ok());
-    controller->sendCommand("SN-1", "ON");
+    controller->sendCommand("SN-1", DeviceCommand::turnOn());
     const std::string log = testing::internal::GetCapturedStdout();
     EXPECT_NE(log.find("chip-tool pairing code-wifi 끝: 종료 코드 0, 걸린 시간 "), std::string::npos) << log;
     EXPECT_NE(log.find("chip-tool basicinformation read 끝: 종료 코드 0"), std::string::npos) << log;
@@ -431,7 +431,7 @@ TEST_F(MatterControllerTest, CancelAfterPairingSkipsSerialReadAndMapping) {
     EXPECT_EQ(outcome.error.code, ErrorCode::Cancelled);
     EXPECT_EQ(runner.callsSnapshot().size(), 1u);
     EXPECT_EQ(readConfig(), before);
-    EXPECT_FALSE(controller->sendCommand("SN-NEW", "ON"));  // 매핑 없음
+    EXPECT_FALSE(controller->sendCommand("SN-NEW", DeviceCommand::turnOn()));  // 매핑 없음
 }
 
 // ---- 13a-5 ----
@@ -493,7 +493,7 @@ TEST_F(MatterControllerTest, CancelFlagDuringSerialReadRegistersNothing) {
     const auto outcome = controller->commission(CommissionRequest{"plug", kGoodCode, "home wifi", "password1"}, {}, cancelled);
     EXPECT_EQ(outcome.error.code, ErrorCode::Cancelled);
     EXPECT_EQ(readConfig(), before);
-    EXPECT_FALSE(controller->sendCommand("SN-NEW", "ON"));
+    EXPECT_FALSE(controller->sendCommand("SN-NEW", DeviceCommand::turnOn()));
 }
 
 // P6: unpair도 걸린 시간을 남긴다
@@ -624,7 +624,7 @@ TEST_F(MatterControllerTest, RunnerIsCalledWithoutHoldingControllerLocks) {
         }
         return FakeChipToolOutput::ok("Data = true");
     };
-    EXPECT_TRUE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_TRUE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
 }
 
 TEST_F(MatterControllerTest, ConcurrentControlReadEnergyCommissionAndUnpairAreRaceFree) {
@@ -641,7 +641,7 @@ TEST_F(MatterControllerTest, ConcurrentControlReadEnergyCommissionAndUnpairAreRa
     std::atomic<bool> start{false};
     auto waitStart = [&] { while (!start) std::this_thread::yield(); };
     std::vector<std::thread> workers;
-    workers.emplace_back([&] { waitStart(); for (int i = 0; i < kIterations; ++i) controller->sendCommand(i % 2 ? "SN-1" : "SN-2", i % 2 ? "ON" : "OFF"); });
+    workers.emplace_back([&] { waitStart(); for (int i = 0; i < kIterations; ++i) controller->sendCommand(i % 2 ? "SN-1" : "SN-2", i % 2 ? DeviceCommand::turnOn() : DeviceCommand::turnOff()); });
     workers.emplace_back([&] { waitStart(); for (int i = 0; i < kIterations; ++i) controller->readDeviceState("SN-2", i % 2 == 0); });
     workers.emplace_back([&] { waitStart(); for (int i = 0; i < kIterations; ++i) controller->readEnergy("SN-1"); });
     workers.emplace_back([&] {
@@ -665,7 +665,7 @@ TEST_F(MatterControllerTest, ConcurrentControlReadEnergyCommissionAndUnpairAreRa
 // 시간 초과·비정상 종료면 출력에 성공 표지가 있어도 실패이고 오프라인으로 본다
 TEST_F(MatterControllerTest, TimeoutOrAbnormalExitIsFailureEvenWithSuccessMarker) {
     runner.respond = [](const std::vector<std::string>&) { return ProcessResult{128 + 15, "CHIP_NO_ERROR", true, false, false}; };
-    EXPECT_FALSE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_FALSE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");  // 오프라인 명부에 들어감(실행 생략)
     EXPECT_EQ(runner.callsSnapshot().size(), 1u);
 
@@ -676,7 +676,7 @@ TEST_F(MatterControllerTest, TimeoutOrAbnormalExitIsFailureEvenWithSuccessMarker
 // 취소(서버 종료 등)는 실패지만 기기를 오프라인으로 표시하지 않는다
 TEST_F(MatterControllerTest, CancelledRunFailsWithoutMarkingOffline) {
     runner.respond = [](const std::vector<std::string>&) { return ProcessResult{-1, "", false, true, false}; };
-    EXPECT_FALSE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_FALSE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");  // 명부에 없어 실제로 실행됨
     EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 }
@@ -694,7 +694,7 @@ TEST_F(MatterControllerTest, ChipToolRunsOneAtATimeUnderConcurrentCalls) {
         return FakeChipToolOutput::ok("");
     };
     std::vector<std::thread> workers;
-    workers.emplace_back([&] { for (int i = 0; i < 20; ++i) controller->sendCommand("SN-1", i % 2 ? "ON" : "OFF"); });
+    workers.emplace_back([&] { for (int i = 0; i < 20; ++i) controller->sendCommand("SN-1", i % 2 ? DeviceCommand::turnOn() : DeviceCommand::turnOff()); });
     workers.emplace_back([&] { for (int i = 0; i < 20; ++i) controller->readDeviceState("SN-2", true); });
     workers.emplace_back([&] { for (int i = 0; i < 10; ++i) controller->readEnergy("SN-1"); });
     workers.emplace_back([&] {
@@ -738,7 +738,7 @@ TEST_F(MatterControllerTest, ShortCommandAndUnpairDoNotWaitBehindPairingAndAreNo
 
     ::testing::internal::CaptureStderr();
     const auto started = std::chrono::steady_clock::now();
-    EXPECT_EQ(controller->trySendCommand("SN-1", "ON"), SendOutcome::Busy);
+    EXPECT_EQ(controller->trySendCommand("SN-1", DeviceCommand::turnOn()), SendOutcome::Busy);
     EXPECT_FALSE(controller->unpairDevice("SN-2"));  // 매핑은 정리되고 기기 쪽 해제만 실패(unpaired:false)
     const auto waited = std::chrono::steady_clock::now() - started;
     const std::string log = ::testing::internal::GetCapturedStderr();
@@ -767,7 +767,7 @@ TEST_F(MatterControllerTest, ShortCommandGivesUpAfterInjectedWaitLimitBehindAnot
     auto first = std::async(std::launch::async, [&] { return quick.readDeviceState("SN-1", true); });
     while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
     const auto started = std::chrono::steady_clock::now();
-    EXPECT_EQ(quick.trySendCommand("SN-2", "ON"), SendOutcome::Busy);
+    EXPECT_EQ(quick.trySendCommand("SN-2", DeviceCommand::turnOn()), SendOutcome::Busy);
     const auto waited = std::chrono::steady_clock::now() - started;
     EXPECT_GE(waited, 90ms);
     EXPECT_LT(waited, 500ms);
@@ -821,7 +821,7 @@ TEST_F(MatterControllerTest, ShortCommandsWaitForEachOtherAndBothRun) {
     };
     auto first = std::async(std::launch::async, [&] { return controller->readDeviceState("SN-1", true); });
     while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
-    EXPECT_EQ(controller->trySendCommand("SN-2", "ON"), SendOutcome::Sent);
+    EXPECT_EQ(controller->trySendCommand("SN-2", DeviceCommand::turnOn()), SendOutcome::Sent);
     EXPECT_EQ(first.get(), "ON");
     EXPECT_EQ(runner.maxRunning.load(), 1);
 }
@@ -838,7 +838,7 @@ TEST_F(MatterControllerTest, PairingTimeoutWithSuccessTextIsFailureAndSavesNothi
 
 // 매핑 없는 시리얼은 제어·상태 읽기도 chip-tool을 실행하지 않는다
 TEST_F(MatterControllerTest, UnknownSerialControlAndStateRunNothing) {
-    EXPECT_FALSE(controller->sendCommand("NOPE", "ON"));
+    EXPECT_FALSE(controller->sendCommand("NOPE", DeviceCommand::turnOn()));
     EXPECT_EQ(controller->readDeviceState("NOPE", true), "UNKNOWN");
     EXPECT_TRUE(runner.callsSnapshot().empty());
 }
@@ -879,7 +879,7 @@ TEST_F(MatterControllerTest, CommissionReturnsNodeButWritesMappingOnlyWhenAccept
     controller->finalizeCommission(*outcome.value, true);
 
     EXPECT_EQ(readConfig(), "SN-1,101\nSN-2,102\nSN-NEW," + std::to_string(outcome.value->nodeId) + "\n");
-    EXPECT_TRUE(controller->sendCommand("SN-NEW", "ON"));
+    EXPECT_TRUE(controller->sendCommand("SN-NEW", DeviceCommand::turnOn()));
 }
 
 // 활성 시리얼을 다시 페어링했을 때 거절하면 새 노드만 unpair하고 기존 매핑(101)은 그대로다
@@ -899,7 +899,7 @@ TEST_F(MatterControllerTest, DeclinedCommissionUnpairsOnlyNewNodeAndKeepsExistin
     }
     EXPECT_EQ(unpairCount, 1);
     EXPECT_EQ(readConfig(), "SN-1,101\nSN-2,102\n");
-    EXPECT_TRUE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_TRUE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
     EXPECT_EQ(subcommands().back()[2], "101");
 }
 
@@ -984,7 +984,7 @@ TEST_F(MatterRegistrationFlowTest, SlowUnpairOfDeletedSerialDoesNotRemoveNewNode
     ASSERT_TRUE(result.ok());
     EXPECT_TRUE(result.value->restored);
     EXPECT_EQ(readConfig(), "SN-2,102\nSN-1," + std::to_string(lastNode) + "\n");
-    EXPECT_TRUE(controller->sendCommand("SN-1", "ON"));
+    EXPECT_TRUE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
     EXPECT_EQ(subcommands().back()[2], std::to_string(lastNode));
 }
 

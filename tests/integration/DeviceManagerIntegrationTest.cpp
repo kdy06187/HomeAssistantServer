@@ -97,7 +97,7 @@ TEST_F(DeviceManagerIntegrationTest, ControlSuccessSetsStateOn) {
     EXPECT_EQ(manager.executeCommand("FAKE_1", "ON").outcome, CommandOutcome::Succeeded);
 
     ASSERT_EQ(tcpFake.sentCommands.size(), 1u);
-    EXPECT_EQ(tcpFake.sentCommands[0].second, "ON");
+    EXPECT_EQ(tcpFake.sentCommands[0].second, DeviceCommand::turnOn());
     Device device;
     ASSERT_TRUE(manager.getDevice("FAKE_1", device));
     EXPECT_EQ(device.state, "ON");
@@ -393,7 +393,7 @@ TEST_F(DeviceManagerDelayedTest, OnDuringPendingOffCancelsTheOff) {
     EXPECT_EQ(onResult.outcome, CommandOutcome::Succeeded);
     EXPECT_FALSE(scheduler.pending("PC").has_value());
     ASSERT_EQ(tcpFake.sentCommands.size(), 1u);
-    EXPECT_EQ(tcpFake.sentCommands[0].second, "ON"); // 만기에도 OFF는 가지 않는다
+    EXPECT_EQ(tcpFake.sentCommands[0].second, DeviceCommand::turnOn()); // 만기에도 OFF는 가지 않는다
 }
 
 TEST_F(DeviceManagerDelayedTest, SecondOffSendsShutdownMessageOnceAndReturnsRemainingSeconds) {
@@ -428,7 +428,7 @@ TEST_F(DeviceManagerDelayedTest, DueCommandSuccessSetsStateOff) {
 
     EXPECT_EQ(stateOf("PC"), "OFF");
     ASSERT_EQ(tcpFake.sentCommands.size(), 1u);
-    EXPECT_EQ(tcpFake.sentCommands[0].second, "OFF");
+    EXPECT_EQ(tcpFake.sentCommands[0].second, DeviceCommand::turnOff());
 }
 
 TEST_F(DeviceManagerDelayedTest, DueCommandFailureSetsStateOffline) {

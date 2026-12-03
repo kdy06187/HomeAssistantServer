@@ -36,7 +36,7 @@ public:
     std::function<Result<EnergyReading>(const std::string&)> onReadEnergy;
 
     // 기록
-    std::vector<std::pair<std::string, std::string>> sentCommands;   // (deviceId, command)
+    std::vector<std::pair<std::string, DeviceCommand>> sentCommands;   // (deviceId, command)
     std::vector<CommissionRequest> commissionRequests;
     std::vector<std::unordered_set<std::string>> commissionActiveIds;
     std::vector<std::string> unpairedIds;
@@ -51,7 +51,7 @@ public:
     bool waitForCancel = false; // 취소 플래그가 설 때까지(최대 5초) 기다린다: 진행 중 작업의 종료 시험용
     std::vector<bool> readStateManualFlags;                          // readDeviceState의 isManualRequest
 
-    bool sendCommand(const std::string& deviceId, const std::string& command) override {
+    bool sendCommand(const std::string& deviceId, const DeviceCommand& command) override {
         if (onSendCommand) onSendCommand(deviceId);
         if (throwOnSendCommand) throw std::runtime_error(thrownMessage);
         std::lock_guard<std::mutex> lock(recordMutex);
@@ -60,7 +60,7 @@ public:
     }
     // busyOnSend면 실행 차례를 얻지 못한 드라이버처럼 Busy(명령은 기록하지 않음)
     bool busyOnSend = false;
-    SendOutcome trySendCommand(const std::string& deviceId, const std::string& command) override {
+    SendOutcome trySendCommand(const std::string& deviceId, const DeviceCommand& command) override {
         if (busyOnSend) return SendOutcome::Busy;
         return ProtocolDriver::trySendCommand(deviceId, command);
     }

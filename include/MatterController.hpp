@@ -65,8 +65,8 @@ public:
     SendOutcome turnOff(uint64_t nodeId,uint16_t endpointId);
 
     // 인터페이스 구현
-    bool sendCommand(const std::string& deviceId, const std::string& command) override;
-    SendOutcome trySendCommand(const std::string& deviceId, const std::string& command) override;
+    bool sendCommand(const std::string& deviceId, const DeviceCommand& command) override;
+    SendOutcome trySendCommand(const std::string& deviceId, const DeviceCommand& command) override;
     Result<CommissionOutcome> commission(const CommissionRequest& request,
                                          const std::unordered_set<std::string>& activeDeviceIds,
                                          const std::atomic<bool>& cancelRequested) override;
