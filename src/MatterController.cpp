@@ -1,6 +1,7 @@
 #include <limits>
 #include <algorithm>
 #include "MatterController.hpp"
+#include "RequestValidation.hpp"
 #include <optional>
 #include "ChipToolOutputParser.hpp"
 #include <iostream>
@@ -32,6 +33,10 @@ MatterController::MatterController(ChipToolRunner& runner, SetupPinParser parseS
 
 MatterController::~MatterController() {
     shutdown();
+}
+
+bool MatterController::isValidCommissionPayload(const std::string& payload) const {
+    return RequestValidation::isValidMatterPayload(payload);
 }
 
 // 초기화

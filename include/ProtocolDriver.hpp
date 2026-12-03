@@ -66,6 +66,8 @@ public:
     virtual std::string readDeviceState(const std::string& deviceId, bool isManualRequest) = 0;
 
     virtual ProtocolCapabilities capabilities() const { return {}; }
+    // 등록 요청 payload 형식. 기본은 거절: 검증을 빠뜨린 드라이버로 형식 모를 값이 기기·외부 프로그램에 가지 않게 한다
+    virtual bool isValidCommissionPayload(const std::string& /*payload*/) const { return false; }
 
     virtual Result<EnergyReading> readEnergy(const std::string& /*deviceId*/) {
         return Result<EnergyReading>::failure(ErrorCode::UnsupportedOperation, "전력 조회를 지원하지 않는 드라이버");

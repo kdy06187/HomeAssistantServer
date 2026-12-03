@@ -29,6 +29,7 @@ public:
 
     static constexpr ProtocolCapabilities kCapabilities{false, true, false, {}, {}};
     ProtocolCapabilities capabilities() const override { return kCapabilities; }
+    bool isValidCommissionPayload(const std::string& payload) const override;
 
     // chip-tool 제한 시간(9번 실기에서 확인)
     static constexpr std::chrono::milliseconds kCommandTimeout{5000};     // 제어·상태·전력

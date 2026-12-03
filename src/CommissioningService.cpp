@@ -74,6 +74,11 @@ Result<RegisterOutcome> CommissioningService::commissionOnce(DeviceManager& devi
 
 Result<std::string> CommissioningService::submit(ProtocolType type, CommissionRequest request,
                                                  std::vector<DriverType> driverTypes) {
+    // 형식 검증은 종료·BUSY 판정보다 먼저 한다(잘못된 요청은 언제나 400). 드라이버가 없어도 거절
+    const auto driverIt = drivers_.find(type);
+    if (driverIt == drivers_.end() || !driverIt->second->isValidCommissionPayload(request.payload)) {
+        return Result<std::string>::failure(ErrorCode::InvalidRequest, "invalid payload");
+    }
     if (cancelRequested_) return Result<std::string>::failure(ErrorCode::Cancelled, "shutting down");
     std::string jobId;
     {

@@ -151,12 +151,8 @@ TEST(ParseCommission, RejectsControlCharactersInStringFields) {
     }
 }
 
-TEST(ParseCommission, MatterPayloadFormats) {
-    const auto accepts = [](const std::string& payload) {
-        json body = validMatter();
-        body["payload"] = payload;
-        return parseCommission(body).ok();
-    };
+TEST(PayloadFormat, MatterPayloadFormats) {
+    const auto accepts = [](const std::string& payload) { return RequestValidation::isValidMatterPayload(payload); };
     EXPECT_TRUE(accepts("34970112332"));                         // 11자리
     EXPECT_TRUE(accepts("749701123365521327694"));               // 21자리
     EXPECT_TRUE(accepts("MT:Y.K9042C00KA0648G00"));
@@ -171,11 +167,8 @@ TEST(ParseCommission, MatterPayloadFormats) {
     EXPECT_FALSE(accepts("MT:" + std::string(254, 'A')));        // 257바이트
 }
 
-TEST(ParseCommission, TcpPayloadIsIpv4OrEmpty) {
-    const auto accepts = [](const std::string& payload) {
-        json body{{"protocolType", "TCP_DIY"}, {"deviceName", "전등"}, {"payload", payload}};
-        return parseCommission(body).ok();
-    };
+TEST(PayloadFormat, TcpPayloadIsIpv4OrEmpty) {
+    const auto accepts = [](const std::string& payload) { return RequestValidation::isValidTcpPayload(payload); };
     EXPECT_TRUE(accepts(""));
     EXPECT_TRUE(accepts("192.168.0.10"));
     EXPECT_FALSE(accepts("192.168.0"));

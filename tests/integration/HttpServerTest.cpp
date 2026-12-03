@@ -54,8 +54,10 @@ protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
         tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
+        tcpFake.payloadRule = RequestValidation::isValidTcpPayload;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
         matterFake.reportedCapabilities = MatterController::kCapabilities;
+        matterFake.payloadRule = RequestValidation::isValidMatterPayload;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
         commissioning.start();
         server = std::make_unique<HTTPServer>(manager, commissioning, kToken, 0);
@@ -699,6 +701,22 @@ TEST_F(HttpServerTest, E3WhileAnotherJobRunsIs409Busy) {
     ASSERT_TRUE(second);
     EXPECT_EQ(second->status, 409);
     EXPECT_EQ(json::parse(second->body)["error"]["code"], "COMMISSION_BUSY");
+    release = true;
+    waitJobFinished(port, json::parse(first->body)["jobId"]);
+}
+
+// 형식이 틀린 payload는 다른 등록이 진행 중이어도 409가 아니라 400이다(검증이 먼저)
+TEST_F(HttpServerTest, E3BadPayloadWhileAnotherJobRunsIs400NotBusy) {
+    std::atomic<bool> release{false};
+    tcpFake.onCommission = [&] {
+        while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    };
+    auto first = post("/api/commission", R"({"protocolType":"TCP_DIY","deviceName":"lamp","payload":"10.0.0.1"})");
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->status, 202);
+    auto second = post("/api/commission", R"({"protocolType":"MATTER","deviceName":"plug","payload":"abc"})");
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->status, 400);
     release = true;
     waitJobFinished(port, json::parse(first->body)["jobId"]);
 }

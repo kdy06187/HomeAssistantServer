@@ -20,6 +20,7 @@ public:
     explicit TCPDriver(MacResolver& macResolver, std::optional<std::string> pcAgentId = std::nullopt);
     ~TCPDriver() override;
     ProtocolCapabilities capabilities() const override { return TcpProtocol::kDriverCapabilities; }
+    bool isValidCommissionPayload(const std::string& payload) const override;
     // TCPDriver의 sendCommand 메서드 구현
     bool sendCommand(const std::string& deviceId, const DeviceCommand& command) override;
     Result<CommissionOutcome> commission(const CommissionRequest& request,

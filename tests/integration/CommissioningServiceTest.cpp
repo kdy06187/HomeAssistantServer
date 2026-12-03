@@ -258,18 +258,29 @@ TEST_F(CommissioningServiceTest, CancelRightAfterDriverSuccessDoesNotRegister) {
     EXPECT_EQ(matterFake.finalizedOutcomes, (std::vector<std::pair<std::string, bool>>{{"SN-NEW", false}}));
 }
 
-TEST_F(CommissioningServiceTest, MissingDriverFailsAsCommissionFailed) {
+// 검증 훅을 재정의하지 않은 드라이버는 어떤 payload도 접수하지 못한다
+TEST_F(CommissioningServiceTest, DriverWithoutPayloadHookRejectsEverything) {
+    struct BareDriver : ProtocolDriver {
+        bool sendCommand(const std::string&, const DeviceCommand&) override { return true; }
+        Result<CommissionOutcome> commission(const CommissionRequest&, const std::unordered_set<std::string>&,
+                                             const std::atomic<bool>&) override {
+            return Result<CommissionOutcome>::success(CommissionOutcome{"X"});
+        }
+        bool unpairDevice(const std::string&) override { return true; }
+        std::string readDeviceState(const std::string&, bool) override { return "ON"; }
+    } bareDriver;
+    CommissioningService bare{manager, {{ProtocolType::MATTER, &bareDriver}}, clock};
+    const auto jobId = bare.submit(ProtocolType::MATTER, CommissionRequest{"plug", "34970112332", "", ""}, {});
+    ASSERT_FALSE(jobId.ok());
+    EXPECT_EQ(jobId.error.code, ErrorCode::InvalidRequest);
+}
+
+TEST_F(CommissioningServiceTest, MissingDriverIsRejectedAtSubmitAsInvalidRequest) {
     CommissioningService bare{manager, {}, clock};
     bare.start();
-    const auto jobId = bare.submit(ProtocolType::MATTER, CommissionRequest{"plug", "", "", ""}, {});
-    ASSERT_TRUE(jobId.ok());
-    JobStatus finished;
-    for (int i = 0; i < 1000; ++i) {
-        finished = *bare.getJob(*jobId.value).value;
-        if (finished.state == JobState::Failed) break;
-        std::this_thread::sleep_for(5ms);
-    }
-    EXPECT_EQ(finished.errorCode, ErrorCode::CommissionFailed);
+    const auto jobId = bare.submit(ProtocolType::MATTER, CommissionRequest{"plug", "34970112332", "", ""}, {});
+    ASSERT_FALSE(jobId.ok());
+    EXPECT_EQ(jobId.error.code, ErrorCode::InvalidRequest);
     bare.stop();
 }
 

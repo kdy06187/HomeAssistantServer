@@ -30,6 +30,8 @@ public:
     bool throwOnUnpair = false;
     // 흉내 내는 프로토콜의 기능 표. 기본은 기능 없음이고, 시험 고정 장치가 실제 드라이버 상수를 대입한다
     ProtocolCapabilities reportedCapabilities;
+    // payload 검증 규칙. 비워 두면 모두 받아들인다(형식을 보지 않는 시험용). HTTP 시험은 실제 검증 함수를 대입한다
+    std::function<bool(const std::string&)> payloadRule;
     // 호출 도중에 멈추게 하는 훅(교착 시험용). 기록 락 밖에서 호출되며 인자는 deviceId다.
     std::function<void()> onUnpair;
     std::function<void(const std::string&)> onSendCommand;
@@ -54,6 +56,9 @@ public:
     std::vector<bool> readStateManualFlags;                          // readDeviceState의 isManualRequest
 
     ProtocolCapabilities capabilities() const override { return reportedCapabilities; }
+    bool isValidCommissionPayload(const std::string& payload) const override {
+        return !payloadRule || payloadRule(payload);
+    }
 
     bool sendCommand(const std::string& deviceId, const DeviceCommand& command) override {
         if (onSendCommand) onSendCommand(deviceId);

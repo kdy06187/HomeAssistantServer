@@ -75,6 +75,11 @@ namespace RequestValidation {
     // E2 명령 문자열을 값 객체로 바꾼다. "ON"/"OFF"만 통과(대소문자 구분), 그 밖은 nullopt
     std::optional<DeviceCommand> parseControlCommand(const std::string& text);
 
+    // 수동 설정 코드(숫자 11 또는 21자리) 또는 QR 내용("MT:" + 0-9 A-Z . -)
+    bool isValidMatterPayload(const std::string& payload);
+    // 빈 값(서버 주소로 대체됨) 또는 IPv4
+    bool isValidTcpPayload(const std::string& payload);
+
     Result<CommissionInput> parseCommission(const nlohmann::json& body);
     Result<HistoryQuery> parseHistoryQuery(const httplib::Params& params);
 }

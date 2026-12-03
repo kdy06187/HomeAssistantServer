@@ -43,6 +43,10 @@ TCPDriver::~TCPDriver(){
     std::cout << "[TCPDriver] 인스턴스 소멸" << std::endl;
 }
 
+bool TCPDriver::isValidCommissionPayload(const std::string& payload) const {
+    return RequestValidation::isValidTcpPayload(payload);
+}
+
 bool TCPDriver::sendCommand(const std::string& device_id, const DeviceCommand& command){
     const auto value = TcpProtocol::relayValueFor(command);
     if (!value) return false;

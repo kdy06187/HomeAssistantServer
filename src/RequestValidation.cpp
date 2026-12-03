@@ -81,22 +81,6 @@ bool isAllDigits(const std::string& text) {
     return true;
 }
 
-// 수동 설정 코드(숫자 11 또는 21자리) 또는 QR 내용("MT:" + 0-9 A-Z . -)
-bool isValidMatterPayload(const std::string& payload) {
-    if (isAllDigits(payload)) return payload.size() == 11 || payload.size() == 21;
-    if (payload.rfind("MT:", 0) != 0 || payload.size() == 3) return false;
-    if (payload.size() > RequestValidation::kMaxMatterPayloadBytes) return false;
-    for (size_t i = 3; i < payload.size(); ++i) {
-        const char c = payload[i];
-        const bool allowed = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-';
-        if (!allowed) return false;
-    }
-    return true;
-}
-
-bool isValidTcpPayload(const std::string& payload) {
-    return payload.empty() || RequestValidation::isValidIpv4Address(payload);
-}
 
 // 문자열 필드를 읽는다. 없으면 absent, 문자열이 아니면 wrongType.
 enum class FieldState { ok, absent, wrongType };
@@ -235,6 +219,23 @@ std::string RequestValidation::sanitizeForLog(const std::string& text, size_t ma
     return result;
 }
 
+// 수동 설정 코드(숫자 11 또는 21자리) 또는 QR 내용("MT:" + 0-9 A-Z . -)
+bool RequestValidation::isValidMatterPayload(const std::string& payload) {
+    if (isAllDigits(payload)) return payload.size() == 11 || payload.size() == 21;
+    if (payload.rfind("MT:", 0) != 0 || payload.size() == 3) return false;
+    if (payload.size() > RequestValidation::kMaxMatterPayloadBytes) return false;
+    for (size_t i = 3; i < payload.size(); ++i) {
+        const char c = payload[i];
+        const bool allowed = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-';
+        if (!allowed) return false;
+    }
+    return true;
+}
+
+bool RequestValidation::isValidTcpPayload(const std::string& payload) {
+    return payload.empty() || RequestValidation::isValidIpv4Address(payload);
+}
+
 Result<CommissionInput> RequestValidation::parseCommission(const nlohmann::json& body) {
     if (!body.is_object()) return invalidCommission("본문이 객체가 아님");
 
@@ -253,9 +254,7 @@ Result<CommissionInput> RequestValidation::parseCommission(const nlohmann::json&
 
     if (readString(body, "payload", input.payload) != FieldState::ok) return invalidCommission("payload");
     if (hasControlChar(input.payload)) return invalidCommission("payload 제어문자");
-    const bool payloadOk = *protocolType == ProtocolType::MATTER ? isValidMatterPayload(input.payload)
-                                                                 : isValidTcpPayload(input.payload);
-    if (!payloadOk) return invalidCommission("payload 형식");
+    // payload 형식은 프로토콜마다 달라 드라이버(isValidCommissionPayload)가 접수 때 판단한다
 
     // 선택 필드: 빠지면 빈 문자열, 있는데 문자열이 아니면 오류
     if (readString(body, "ssid", input.ssid) == FieldState::wrongType) return invalidCommission("ssid");
