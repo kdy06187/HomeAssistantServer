@@ -28,6 +28,8 @@ public:
     bool throwOnSendCommand = false;
     std::string thrownMessage = "fake sendCommand failure";  // throwOnSendCommand일 때 예외 문구(로그 sanitize 시험용)
     bool throwOnUnpair = false;
+    // 흉내 내는 프로토콜의 기능 표. 기본은 기능 없음이고, 시험 고정 장치가 실제 드라이버 상수를 대입한다
+    ProtocolCapabilities reportedCapabilities;
     // 호출 도중에 멈추게 하는 훅(교착 시험용). 기록 락 밖에서 호출되며 인자는 deviceId다.
     std::function<void()> onUnpair;
     std::function<void(const std::string&)> onSendCommand;
@@ -50,6 +52,8 @@ public:
     bool ignoreCancel = false;  // 드라이버가 끝난 "직후" 종료가 시작되는 경우를 흉내 낸다
     bool waitForCancel = false; // 취소 플래그가 설 때까지(최대 5초) 기다린다: 진행 중 작업의 종료 시험용
     std::vector<bool> readStateManualFlags;                          // readDeviceState의 isManualRequest
+
+    ProtocolCapabilities capabilities() const override { return reportedCapabilities; }
 
     bool sendCommand(const std::string& deviceId, const DeviceCommand& command) override {
         if (onSendCommand) onSendCommand(deviceId);

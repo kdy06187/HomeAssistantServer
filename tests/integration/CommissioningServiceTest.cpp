@@ -14,6 +14,8 @@
 #include "UtcTime.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 #include "support/LogCapture.hpp"
 
 using namespace std::chrono_literals;
@@ -47,7 +49,9 @@ class CommissioningServiceTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     }
     void TearDown() override { service.stop(); }

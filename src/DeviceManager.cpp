@@ -26,8 +26,10 @@ void DeviceManager::initFromDatabase(){
     for(auto& dev : loadedDevices){
         std::cout << "[DeviceManager] DB에서 기기 로드 중: " << dev.name << " (" << dev.id << ") - 프로토콜: " << getProtocolString(dev.protocol_type) << std::endl;
         // 1차 ID(ARD_<IP>)는 자동으로 옮기지 않는다. 2차 서버에서는 그 ID로 연결되는 기기가 없다
-        if (dev.protocol_type == ProtocolType::TCP_DIY && dev.id.rfind("ARD_", 0) == 0) {
-            std::cerr << "[DeviceManager] 옛 TCP 기기 ID(" << RequestValidation::sanitizeForLog(dev.id)
+        const auto legacyPrefix = protocolCapabilities(dev.protocol_type).legacyIdPrefix;
+        if (!legacyPrefix.empty() && dev.id.rfind(legacyPrefix, 0) == 0) {
+            std::cerr << "[DeviceManager] 옛 기기 ID(" << getProtocolString(dev.protocol_type) << ", "
+                      << RequestValidation::sanitizeForLog(dev.id)
                       << ") — 2차에서는 연결되지 않음, 삭제 후 재등록 필요" << std::endl;
         }
         // 기기 드라이버는 프로토콜과 무관하게 붙인다(발송기는 팩토리가 쥐고 있다)
@@ -70,7 +72,7 @@ std::optional<Device> DeviceManager::saveDevice(const std::string& id, const std
         return std::nullopt;
     }
     // ip 없이 재등록하면 DB는 저장된 ip를 지킨다(COALESCE). 메모리도 그 값으로 맞춰 E1과 DB가 어긋나지 않게 한다
-    if (newDevice.ip.empty() && protocol_type == ProtocolType::TCP_DIY) newDevice.ip = db_.loadDeviceIp(id);
+    if (newDevice.ip.empty() && protocolCapabilities(protocol_type).tracksConnectionIp) newDevice.ip = db_.loadDeviceIp(id);
     return newDevice;
 }
 
@@ -101,6 +103,23 @@ std::vector<Device> DeviceManager::getAllDevices() {
     }
     
     return deviceList;
+}
+ProtocolCapabilities DeviceManager::capabilitiesLocked(ProtocolType type) const {
+    const auto it = drivers_.find(type);
+    return it == drivers_.end() ? ProtocolCapabilities{} : it->second->capabilities();
+}
+ProtocolCapabilities DeviceManager::protocolCapabilities(ProtocolType type) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return capabilitiesLocked(type);
+}
+bool DeviceManager::startsWithOtherProtocolPrefix(ProtocolType type, const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : drivers_) {
+        if (entry.first == type) continue;
+        const auto prefix = entry.second->capabilities().reservedIdPrefix;
+        if (!prefix.empty() && id.rfind(prefix, 0) == 0) return true;
+    }
+    return false;
 }
 std::string DeviceManager::getProtocolString(ProtocolType type) {
     return std::string(protocolNameOf(type));
@@ -247,8 +266,8 @@ Result<RegisterOutcome> DeviceManager::registerCommissioned(ProtocolType type, c
     }
     // 기기가 알려 준 ID(Matter 시리얼)도 외부 입력이다. 경로 형식 밖이면 E5~E7에서 영영 404가 되고,
     // 쉼표는 등록 파일 줄을 깨며, TCP_ 모양은 TCP 기기 ID와 겹친다
-    const bool tcpShapedMatterId = type == ProtocolType::MATTER && id.rfind("TCP_", 0) == 0;
-    if (!RequestValidation::isValidDeviceId(id) || tcpShapedMatterId) {
+    const bool otherProtocolShapedId = startsWithOtherProtocolPrefix(type, id);
+    if (!RequestValidation::isValidDeviceId(id) || otherProtocolShapedId) {
         std::cerr << "[DeviceManager] 커미셔닝 결과의 기기 ID 형식이 맞지 않아 등록하지 않습니다 (" << safeId << ")" << std::endl;
         finalizeQuietly(driver, outcome, false);
         return Result<RegisterOutcome>::failure(ErrorCode::CommissionFailed, "invalid device id");
@@ -317,7 +336,7 @@ void DeviceManager::onTcpConnected(const std::string& deviceId, const std::strin
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = devices_.find(deviceId);
         if (it != devices_.end()) {
-            if (it->second.protocol_type != ProtocolType::TCP_DIY || it->second.ip == ip) {
+            if (!capabilitiesLocked(it->second.protocol_type).tracksConnectionIp || it->second.ip == ip) {
                 writeDatabase = false;  // Matter 기기와 같은 ID이거나 바뀐 것이 없다
             } else {
                 it->second.ip = ip;
@@ -438,7 +457,7 @@ void DeviceManager::runHealthCheck() {
             }
             // 상태를 확인한(ON·OFF) 기기만 전력을 조회한다. refreshState가 계약 4값으로 정리해 준다
             const bool stateConfirmed = state == "ON" || state == "OFF";
-            if (device.protocol_type == ProtocolType::MATTER && stateConfirmed) {
+            if (protocolCapabilities(device.protocol_type).supportsEnergy && stateConfirmed) {
                 const auto energy = readEnergy(id);
                 if (energy.ok() && db_.insertEnergyLog(id, energy.value->totalEnergy_mWh, UtcTime::toDbText(clock_.utcNow()))) {
                     std::cout << "[DeviceManager] 📊 기기(" << id << ") 시계열 데이터 기록: " << energy.value->totalEnergy_mWh << " mWh" << std::endl;
@@ -469,9 +488,9 @@ Result<EnergySnapshot> DeviceManager::readEnergy(const std::string& deviceId) {
             std::cerr << "[DeviceManager] 전력 조회 실패: 등록되지 않은 기기 (" << deviceId << ")" << std::endl;
             return Result<EnergySnapshot>::failure(ErrorCode::DeviceNotFound, "device not found");
         }
-        // TCP 기기는 전력 측정 하드웨어가 없다. 드라이버 유무와 상관없이 같은 오류로 답한다
-        if (!supportsEnergy(it->second.protocol_type)) {
-            return Result<EnergySnapshot>::failure(ErrorCode::UnsupportedOperation, "TCP 기기는 전력 조회를 지원하지 않음");
+        // 전력 측정 기능이 없는 프로토콜은 드라이버 호출 없이 같은 오류로 답한다
+        if (!capabilitiesLocked(it->second.protocol_type).supportsEnergy) {
+            return Result<EnergySnapshot>::failure(ErrorCode::UnsupportedOperation, "전력 조회를 지원하지 않는 프로토콜");
         }
         // 기기 자신의 프로토콜 드라이버에 묻는다. 전력 조회를 지원하지 않는 드라이버는 실패를 돌려준다
         auto driverIt = drivers_.find(it->second.protocol_type);
@@ -519,10 +538,6 @@ Result<EnergySnapshot> DeviceManager::readEnergy(const std::string& deviceId) {
     return Result<EnergySnapshot>::success(snapshot);
 }
 
-bool DeviceManager::supportsEnergy(ProtocolType type) {
-    return type == ProtocolType::MATTER; // 새 프로토콜은 전력 조회를 구현한 뒤에 추가한다
-}
-
 Result<HistoryResult> DeviceManager::getEnergyHistory(const std::string& deviceId, const HistoryQuery& query) {
     HistoryResult history;
     {
@@ -531,8 +546,8 @@ Result<HistoryResult> DeviceManager::getEnergyHistory(const std::string& deviceI
         if (it == devices_.end()) {
             return Result<HistoryResult>::failure(ErrorCode::DeviceNotFound, "device not found");
         }
-        if (!supportsEnergy(it->second.protocol_type)) {
-            return Result<HistoryResult>::failure(ErrorCode::UnsupportedOperation, "TCP 기기는 전력 이력을 지원하지 않음");
+        if (!capabilitiesLocked(it->second.protocol_type).supportsEnergy) {
+            return Result<HistoryResult>::failure(ErrorCode::UnsupportedOperation, "전력 이력을 지원하지 않는 프로토콜");
         }
         history.deviceState = it->second.state;
     }

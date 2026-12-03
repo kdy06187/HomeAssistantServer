@@ -7,6 +7,7 @@
 #include "IMessageSender.hpp"
 #include "TcpMessageSender.hpp"
 #include "TcpServer.hpp"
+#include "TcpProtocol.hpp"
 #include <optional>
 
 class TCPDriver : public ProtocolDriver, public IMessageSender {
@@ -18,6 +19,7 @@ public:
     // pcAgentId: "TCP_" + MAC 12자(PC 종료 메시지를 받을 에이전트), 없으면 모든 연결에 보낸다
     explicit TCPDriver(MacResolver& macResolver, std::optional<std::string> pcAgentId = std::nullopt);
     ~TCPDriver() override;
+    ProtocolCapabilities capabilities() const override { return TcpProtocol::kDriverCapabilities; }
     // TCPDriver의 sendCommand 메서드 구현
     bool sendCommand(const std::string& deviceId, const DeviceCommand& command) override;
     Result<CommissionOutcome> commission(const CommissionRequest& request,

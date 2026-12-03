@@ -6,6 +6,7 @@
 #include "HTTPServer.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
 #include "support/RawHttpClient.hpp"
 
 using namespace testsupport;
@@ -25,6 +26,7 @@ class HttpServerAuthTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     }
 

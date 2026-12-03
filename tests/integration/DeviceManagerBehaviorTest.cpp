@@ -11,6 +11,8 @@
 #include "PCDriver.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 
 namespace {
 
@@ -19,7 +21,9 @@ class DeviceManagerBehaviorTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     }
     std::string dbState(const std::string& id) {
@@ -142,7 +146,7 @@ TEST_F(DeviceManagerBehaviorTest, EnergyForTcpDeviceIsUnsupportedWithoutAskingAn
     EXPECT_TRUE(tcpFake.energyReadIds.empty());
 }
 
-TEST_F(DeviceManagerBehaviorTest, EnergyWithoutProtocolDriverFailsAsInternal) {
+TEST_F(DeviceManagerBehaviorTest, EnergyWithoutProtocolDriverIsUnsupported) {
     DatabaseManager db2;
     ASSERT_TRUE(db2.init(":memory:"));
     DriverManager drivers2;
@@ -153,7 +157,7 @@ TEST_F(DeviceManagerBehaviorTest, EnergyWithoutProtocolDriverFailsAsInternal) {
     const auto energy = bare.readEnergy("PLUG");
 
     ASSERT_FALSE(energy.ok());
-    EXPECT_EQ(energy.error.code, ErrorCode::Internal);
+    EXPECT_EQ(energy.error.code, ErrorCode::UnsupportedOperation);  // 드라이버가 없으면 기능 없음으로 본다
 }
 
 TEST_F(DeviceManagerBehaviorTest, HealthCheckRecordsEnergyOnlyForOnlineMatterDevices) {
@@ -291,6 +295,7 @@ TEST(DeviceManagerEnergyWaitTest, SecondEnergyReadForSameDeviceGivesUpAfterWaitL
     DelayedCommandScheduler scheduler{clock};
     DeviceManager manager{database, deviceDrivers, scheduler, clock, std::chrono::milliseconds(100)};
     FakeProtocolDriver matterFake;
+    matterFake.reportedCapabilities = MatterController::kCapabilities;
     manager.registerDriver(ProtocolType::MATTER, &matterFake);
     ASSERT_TRUE(manager.addDevice("SN-1", "plug", ProtocolType::MATTER, {}));
 

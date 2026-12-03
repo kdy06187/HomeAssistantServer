@@ -362,7 +362,7 @@ ApiResponse HTTPServer::handleGetDevices(){
         item["protocolType"] = mDeviceManager.getProtocolString(device.protocol_type);
         item["state"] = device.state;
         // 표시용. Matter와 아직 접속한 적 없는 TCP 기기는 null
-        if (device.protocol_type == ProtocolType::TCP_DIY && !device.ip.empty()) {
+        if (mDeviceManager.protocolCapabilities(device.protocol_type).tracksConnectionIp && !device.ip.empty()) {
             item["ip"] = device.ip;
         } else {
             item["ip"] = nullptr;
@@ -404,8 +404,8 @@ ApiResponse HTTPServer::handleCommissionDevice(const std::string& requestBody, c
         return ApiResponse::error(input.error.code);
     }
     CommissionInput request = *input.value;
-    // TCP_DIY 빈 payload = 앱이 접속한 서버 주소. 기기가 닿을 수 없는 주소(루프백 등)면 접수하지 않는다
-    if (request.protocolType == ProtocolType::TCP_DIY && request.payload.empty()) {
+    // 빈 payload를 서버 주소로 채우는 프로토콜(TCP_DIY)은 앱이 접속한 주소를 쓴다. 기기가 닿을 수 없는 주소(루프백 등)면 접수하지 않는다
+    if (mDeviceManager.protocolCapabilities(request.protocolType).emptyPayloadUsesServerAddress && request.payload.empty()) {
         if (!RequestValidation::isLanIpv4Address(localAddress)) {
             std::cerr << "[HTTPServer] 등록 거부: 접속 주소가 LAN IPv4가 아님 (" << RequestValidation::sanitizeForLog(localAddress)
                       << "), payload에 서버 IP 필요" << std::endl;

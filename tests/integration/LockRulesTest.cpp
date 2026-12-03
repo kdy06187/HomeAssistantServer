@@ -7,6 +7,8 @@
 #include "PCDriver.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 #include "httplib.h"
 #include "json.hpp"
 #include "support/RawHttpClient.hpp"
@@ -58,7 +60,9 @@ class LockRulesTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     }
 
@@ -378,6 +382,7 @@ TEST(LockRulesDelayedTest, CommandResultStateIsCurrentStateWhenDelayed) {
     CommissioningService commissioning{manager, {}, clock};
     FakeProtocolDriver tcpFake;
     ASSERT_TRUE(database.init(":memory:"));
+    tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
     manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     deviceDrivers.registerDriver(DriverType::PC_DRIVER, [&tcpFake]() {
         return std::make_shared<PCDriver>(&tcpFake);

@@ -8,6 +8,8 @@
 #include "PeriodicTasks.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -19,7 +21,9 @@ class DeviceManagerIntegrationTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     }
 
@@ -133,6 +137,7 @@ TEST(DeviceManagerPcDriverTest, OffOnRunningPcSendsShutdownMessageAndDefersHardw
     DeviceManager manager{database, deviceDrivers, scheduler, clock};
     FakeProtocolDriver tcpFake;
     ASSERT_TRUE(database.init(":memory:"));
+    tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
     manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     deviceDrivers.registerDriver(DriverType::PC_DRIVER, [&tcpFake]() {
         return std::make_shared<PCDriver>(&tcpFake);
@@ -310,8 +315,8 @@ TEST_F(DeviceManagerIntegrationTest, LegacyArdIdLoadedFromDatabaseLogsReRegistra
     ::testing::internal::CaptureStderr();
     manager.initFromDatabase();
     const std::string log = ::testing::internal::GetCapturedStderr();
-    EXPECT_NE(log.find("옛 TCP 기기 ID(ARD_192.168.0.10)"), std::string::npos) << log;
-    EXPECT_EQ(log.find("옛 TCP 기기 ID(TCP_"), std::string::npos);
+    EXPECT_NE(log.find("옛 기기 ID(TCP_DIY, ARD_192.168.0.10)"), std::string::npos) << log;
+    EXPECT_EQ(log.find("옛 기기 ID(TCP_DIY, TCP_"), std::string::npos);
     EXPECT_EQ(manager.getAllDevices().size(), 2u);  // 자동 이전·삭제 없음
 }
 
@@ -352,6 +357,7 @@ class DeviceManagerDelayedTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
         deviceDrivers.registerDriver(DriverType::PC_DRIVER, [this]() {
             return std::make_shared<PCDriver>(&tcpFake);

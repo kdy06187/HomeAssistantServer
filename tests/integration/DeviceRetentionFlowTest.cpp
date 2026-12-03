@@ -10,6 +10,8 @@
 #include "UtcTime.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 #include "support/HistoryTestHelper.hpp"
 
 namespace fs = std::filesystem;
@@ -44,7 +46,9 @@ protected:
         dbPath_ = fs::temp_directory_path() / ("hac_retention_" + std::to_string(::getpid()) + ".db");
         fs::remove(dbPath_);
         ASSERT_TRUE(database.init(dbPath_.string()));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     }
     void TearDown() override {

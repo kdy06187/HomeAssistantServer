@@ -8,6 +8,8 @@
 #include "HTTPServer.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 #include "httplib.h"
 #include "json.hpp"
 #include "support/RawHttpClient.hpp"
@@ -63,7 +65,9 @@ protected:
         fs::create_directories(dir_);
         dbPath_ = (dir_ / "energy.db").string();
         ASSERT_TRUE(database.init(dbPath_));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
+        tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
         // 실제 TCPDriver처럼 전력 조회를 지원하지 않는다
         tcpFake.energyResult = Result<EnergyReading>::failure(ErrorCode::UnsupportedOperation, "unsupported");

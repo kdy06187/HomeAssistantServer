@@ -79,6 +79,8 @@ public:
     std::string getDeviceState(std::string id, bool isManualRefresh = false);
     std::vector<Device> getAllDevices();
     std::string getProtocolString(ProtocolType type);
+    // 등록된 드라이버의 기능 표. 드라이버가 없으면 "기능 없음"
+    ProtocolCapabilities protocolCapabilities(ProtocolType type);
     bool updateDeviceState(std::string id, std::string newState);
     // 커미셔닝 결과를 서버에 등록하고 드라이버 확정 훅(finalizeCommission)까지 부른다. 같은 ID의 removeDevice와 차례로 실행된다.
     // DB: 활성이면 AlreadyRegistered(덮어쓰지 않음), 복구 기간 안 숨김이면 복구(restored), 지났으면 기록 삭제 뒤 새 기기, 없으면 새 기기.
@@ -123,7 +125,10 @@ private:
     // 드라이버에 명령을 보내고 결과에 따라 상태를 갱신한다. 즉시 실행과 지연 만기 실행이 함께 쓴다
     CommandResult executeHardware(const std::string& id, const DeviceCommand& command,
                                   ProtocolDriver* protocolDriver, const std::string& currentState);
-    static bool supportsEnergy(ProtocolType type);
+    // 호출자가 mutex_를 잡고 있어야 한다
+    ProtocolCapabilities capabilitiesLocked(ProtocolType type) const;
+    // type 말고 다른 등록 드라이버가 예약한 접두사로 id가 시작하는지
+    bool startsWithOtherProtocolPrefix(ProtocolType type, const std::string& id);
     // 락 밖에서 부른다. 실패·예외는 false
     bool unpairQuietly(ProtocolDriver* protocolDriver, const std::string& id);
     Result<HistoryResult> aggregateHistory(const std::string& deviceId, const HistoryQuery& query, HistoryResult history);

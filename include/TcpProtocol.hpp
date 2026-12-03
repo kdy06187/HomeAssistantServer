@@ -2,11 +2,15 @@
 #include <optional>
 #include <string>
 #include "DeviceCommand.hpp"
+#include "ProtocolDriver.hpp"
 #include "../src/json.hpp"
 
 // DIY 기기와 주고받는 TCP 메시지(줄바꿈으로 끝나는 JSON 한 줄).
 // 기기 펌웨어가 이 문자열을 그대로 해석하므로 키·값·순서를 바꾸면 안 된다.
 namespace TcpProtocol {
+
+// TCP_DIY 기기의 공통 규칙. 시험용 가짜 드라이버도 이 값을 대입해 같은 규칙을 흉내 낸다
+inline constexpr ProtocolCapabilities kDriverCapabilities{true, false, true, "TCP_", "ARD_"};
 
 // "ON"/"OFF" 같은 단순 명령은 릴레이 제어 요청으로 감싸고, '{'로 시작하면 JSON 그대로 다시 직렬화한다.
 // JSON이 잘못됐으면 false

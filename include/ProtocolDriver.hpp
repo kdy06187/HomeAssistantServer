@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 struct CommissionRequest {
@@ -34,6 +35,15 @@ struct EnergyReading {
 // 제어 명령 결과. Busy는 기기 탓이 아니라 서버 쪽 실행 차례를 얻지 못한 것이라 기기 상태를 OFFLINE으로 바꾸지 않는다
 enum class SendOutcome { Sent, Unreachable, Busy };
 
+// 프로토콜마다 다른 공통 규칙. 기본값은 "기능 없음"
+struct ProtocolCapabilities {
+    bool tracksConnectionIp = false;            // 접속 IP를 기기 정보로 저장하고 E1에 보인다
+    bool supportsEnergy = false;                // 전력 조회·이력·주기 기록
+    bool emptyPayloadUsesServerAddress = false; // 빈 payload를 앱이 접속한 서버 주소로 채운다
+    std::string_view reservedIdPrefix;          // 이 프로토콜만 쓰는 기기 ID 접두사. 다른 프로토콜 등록 결과가 쓰면 거절
+    std::string_view legacyIdPrefix;            // 옛 버전 ID 접두사. 로드 때 재등록 안내 로그
+};
+
 class ProtocolDriver {
 public:
     virtual ~ProtocolDriver() = default;
@@ -54,6 +64,8 @@ public:
     virtual void finalizeCommission(const CommissionOutcome& /*outcome*/, bool /*accepted*/) {}
     virtual bool unpairDevice(const std::string& deviceId) = 0;
     virtual std::string readDeviceState(const std::string& deviceId, bool isManualRequest) = 0;
+
+    virtual ProtocolCapabilities capabilities() const { return {}; }
 
     virtual Result<EnergyReading> readEnergy(const std::string& /*deviceId*/) {
         return Result<EnergyReading>::failure(ErrorCode::UnsupportedOperation, "전력 조회를 지원하지 않는 드라이버");

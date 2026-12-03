@@ -8,6 +8,7 @@
 #include "fakes/FakeChipToolRunner.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
 #include <unistd.h>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +36,7 @@ protected:
         ASSERT_TRUE(matter->Initialize());
         ASSERT_TRUE(database.init(":memory:"));
         manager.registerDriver(ProtocolType::MATTER, matter.get());
+        pcMessageSink.reportedCapabilities = TcpProtocol::kDriverCapabilities;
         manager.registerDriver(ProtocolType::TCP_DIY, &pcMessageSink);
         // main과 같게: PC 종료 메시지 발송기는 기기 프로토콜과 무관하게 팩토리가 쥔다
         deviceDrivers.registerDriver(DriverType::PC_DRIVER, [this]() {

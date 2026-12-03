@@ -12,6 +12,8 @@
 #include "UtcTime.hpp"
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
+#include "MatterController.hpp"
 #include "support/HistoryTestHelper.hpp"
 
 using std::chrono::hours;
@@ -53,6 +55,7 @@ class RegisterCommissionedTest : public ::testing::Test {
 protected:
     void SetUp() override {
         ASSERT_TRUE(database.init(":memory:"));
+        matterFake.reportedCapabilities = MatterController::kCapabilities;
         manager.registerDriver(ProtocolType::MATTER, &matterFake);
     }
     Result<RegisterOutcome> registerPlug(const std::string& id, const std::string& name = "plug") {
@@ -322,6 +325,10 @@ TEST_F(RegisterCommissionedTest, RemovingUnknownIdDoesNotWaitForRegistrationLock
 
 // 기기가 알려 준 ID도 경로 형식([A-Za-z0-9_-]{1,64})이어야 하고, Matter가 TCP_ 모양 ID를 쓰면 안 된다
 TEST_F(RegisterCommissionedTest, MalformedOrTcpShapedMatterIdIsRejectedAndNewNodeReleased) {
+    // TCP_ 접두사는 TCP 드라이버가 예약한 것이라 그 드라이버가 등록돼 있어야 거절 규칙이 선다
+    FakeProtocolDriver tcpFake;
+    tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
+    manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     const std::vector<std::string> badIds = {"A,B", "a/b", std::string(65, 'x'), "TCP_A1B2C3D4E5F6", "bad\nid"};
     for (const auto& id : badIds) {
         const auto registered = registerPlug(id);
@@ -338,6 +345,7 @@ TEST_F(RegisterCommissionedTest, MalformedOrTcpShapedMatterIdIsRejectedAndNewNod
 // TCP 기기는 TCP_ ID가 정상이다
 TEST_F(RegisterCommissionedTest, TcpDeviceKeepsTcpPrefixedId) {
     FakeProtocolDriver tcpFake;
+    tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
     manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     const auto registered = manager.registerCommissioned(ProtocolType::TCP_DIY, CommissionOutcome{"TCP_A1B2C3D4E5F6"}, "switch", {});
     ASSERT_TRUE(registered.ok());

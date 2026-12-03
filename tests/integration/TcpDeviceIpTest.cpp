@@ -6,6 +6,7 @@
 #include "fakes/FakeClock.hpp"
 #include "fakes/FakeMacResolver.hpp"
 #include "fakes/FakeProtocolDriver.hpp"
+#include "TcpProtocol.hpp"
 #include "support/FakeTcpDevice.hpp"
 #include <chrono>
 #include <thread>
@@ -24,6 +25,7 @@ TEST(TcpDeviceIpTest, RealConnectionUpdatesRegisteredDeviceIp) {
     DelayedCommandScheduler scheduler{clock};
     DeviceManager manager{database, deviceDrivers, scheduler, clock};
     FakeProtocolDriver tcpFake;
+    tcpFake.reportedCapabilities = TcpProtocol::kDriverCapabilities;
     manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
     const std::string id = FakeMacResolver::loopbackId(2);
     ASSERT_TRUE(manager.addDevice(id, "lamp", ProtocolType::TCP_DIY, {}, "192.168.0.50"));

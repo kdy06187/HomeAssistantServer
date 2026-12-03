@@ -27,6 +27,9 @@ public:
                      std::chrono::milliseconds chipToolWaitLimit = kChipToolWaitLimit);
     ~MatterController();
 
+    static constexpr ProtocolCapabilities kCapabilities{false, true, false, {}, {}};
+    ProtocolCapabilities capabilities() const override { return kCapabilities; }
+
     // chip-tool 제한 시간(9번 실기에서 확인)
     static constexpr std::chrono::milliseconds kCommandTimeout{5000};     // 제어·상태·전력
     static constexpr std::chrono::milliseconds kSlowCommandTimeout{10000}; // 시리얼 읽기·unpair
