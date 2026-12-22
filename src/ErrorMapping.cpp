@@ -21,6 +21,10 @@ HttpErrorInfo ErrorMapping::describe(ErrorCode code) {
             return {409, "PC_AGENT_UNAVAILABLE", "PC가 종료 신호를 받지 못해 전원을 끄지 않았습니다."};
         case ErrorCode::CommissionBusy:
             return {409, "COMMISSION_BUSY", "다른 기기 등록이 진행 중입니다."};
+        case ErrorCode::ScheduleNotFound:
+            return {404, "SCHEDULE_NOT_FOUND", "없는 예약입니다."};
+        case ErrorCode::ScheduleLimit:
+            return {409, "SCHEDULE_LIMIT", "예약은 최대 50개까지 만들 수 있습니다."};
         case ErrorCode::DeviceUnreachable:
             return {502, "DEVICE_UNREACHABLE", "기기가 응답하지 않습니다."};
         case ErrorCode::CommissionFailed:

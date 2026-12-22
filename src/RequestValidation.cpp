@@ -315,3 +315,40 @@ Result<HistoryQuery> RequestValidation::parseHistoryQuery(const httplib::Params&
     }
     return Result<HistoryQuery>::success(std::move(query));
 }
+
+Result<ScheduleInput> RequestValidation::parseSchedule(const nlohmann::json& body) {
+    const auto invalid = [](const char* reason) { return Result<ScheduleInput>::failure(ErrorCode::InvalidRequest, reason); };
+    if (!body.is_object()) return invalid("객체 아님");
+    for (const char* key : {"deviceId", "command", "time"}) {
+        if (!body.contains(key) || !body[key].is_string()) return invalid("문자열 필드 누락");
+    }
+    if (!body.contains("days") || !body["days"].is_array() || body["days"].empty()) return invalid("days 형식");
+    if (!body.contains("enabled") || !body["enabled"].is_boolean()) return invalid("enabled 형식");
+
+    ScheduleInput input;
+    input.deviceId = body["deviceId"].get<std::string>();
+    if (!isValidBodyDeviceId(input.deviceId)) return invalid("deviceId 길이");
+    const auto command = parseControlCommand(body["command"].get<std::string>());
+    if (!command) return invalid("command 값");
+    input.turnOn = *command == DeviceCommand::turnOn();
+    const auto minuteOfDay = ScheduleRules::parseTime(body["time"].get<std::string>());
+    if (!minuteOfDay) return invalid("time 형식");
+    input.minuteOfDay = *minuteOfDay;
+    for (const auto& day : body["days"]) {
+        const auto bit = day.is_string() ? ScheduleRules::dayBit(day.get<std::string>()) : std::nullopt;
+        if (!bit || (input.daysMask & *bit)) return invalid("days 값·중복");
+        input.daysMask |= *bit;
+    }
+    input.enabled = body["enabled"].get<bool>();
+    return Result<ScheduleInput>::success(std::move(input));
+}
+
+std::optional<int64_t> RequestValidation::parseScheduleId(const std::string& text) {
+    if (text.empty() || text.size() > 18) return std::nullopt; // 18자리까지는 int64를 넘지 않는다
+    int64_t value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        value = value * 10 + (c - '0');
+    }
+    return value > 0 ? std::optional<int64_t>(value) : std::nullopt;
+}

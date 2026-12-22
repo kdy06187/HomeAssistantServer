@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REQ-27 해설 — 정확히 한 번 실행하는 예약</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--sub:#5b6477;--ac:#2f6fed;--code:#0f1523;--codefg:#e6edf7;--bd:#dde1e8;--ok:#2f9e5b;--bad:#d04040;--warn:#c27b12}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--card:#181d28;--fg:#e6e9ef;--sub:#9aa4b8;--ac:#6b9cff;--code:#0a0d14;--bd:#2a3142}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,"Noto Sans KR",sans-serif}
+main{max-width:940px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.8rem;margin:.4em 0 .1em}
+h2{font-size:1.25rem;margin:0 0 .6em;color:var(--ac)}
+h3{font-size:1.02rem;margin:1.1em 0 .3em}
+.lead{color:var(--sub);margin-bottom:20px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px 20px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:rgba(127,127,127,.12)}
+pre{background:var(--code);color:var(--codefg);padding:12px 14px;border-radius:8px;overflow-x:auto;font-size:.85rem;line-height:1.5}
+pre.before{border-left:4px solid var(--bad)}
+pre.after{border-left:4px solid var(--ok)}
+code{font-family:ui-monospace,Consolas,monospace}
+p code,li code,td code{background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px;font-size:.88em}
+details{border:1px solid var(--bd);border-radius:8px;padding:6px 12px;margin:8px 0}
+summary{cursor:pointer;font-weight:600}
+.q{border-left:4px solid var(--ac);padding:2px 12px;margin:10px 0}
+.warn{border-left:4px solid var(--warn);background:rgba(194,123,18,.1);padding:6px 12px;border-radius:6px;margin:10px 0}
+.wwb{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:8px 0}
+.wwb div{border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:.93rem}
+svg{width:100%;height:auto;max-width:880px}
+svg text{fill:var(--fg);font-size:13px}
+svg .b{fill:var(--card);stroke:var(--ac);stroke-width:1.5}
+svg .g{fill:rgba(47,158,91,.14);stroke:var(--ok);stroke-width:1.5}
+svg .r{fill:rgba(208,64,64,.14);stroke:var(--bad);stroke-width:1.5}
+svg .y{fill:rgba(194,123,18,.14);stroke:var(--warn);stroke-width:1.5}
+svg .l{stroke:var(--sub);stroke-width:1.5;fill:none}
+svg .ld{stroke:var(--sub);stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+svg .arrow{color:var(--sub)}
+.chg{display:inline-block;border-left:3px solid var(--warn);background:rgba(194,123,18,.12);padding:0 8px;border-radius:4px;font-size:.88em}
+</style>
+</head>
+<body>
+<main>
+<h1>REQ-27 해설 — 정확히 한 번 실행하는 예약</h1>
+<p class="lead">예약의 어려움은 "시간이 됐나"보다 "이미 했나"에 있다. 설계: <code>docs/22_변경목록-운영안정-예약.md</code> 3.7절, 규격: <code>docs/api-contract.md</code> E9~E12.</p>
+
+<section>
+<h2>1. 한눈에 보기</h2>
+<ul>
+<li><b>왜</b>: 요일과 시각을 정해 자동으로 켜고 끄고 싶다.</li>
+<li><b>무엇을</b>: 예약을 DB에 저장하고 매분 만기된 것을 실행한다.</li>
+<li><b>핵심</b>: 서버가 꺼졌다 켜지거나 사용자가 고쳐도 같은 시점을 두 번 실행하지 않는다.</li>
+</ul>
+<table>
+<tr><th>파일</th><th>역할</th><th>특징</th></tr>
+<tr><td><code>Schedule.cpp</code></td><td>시각 판정</td><td>시계도 DB도 모르는 순수 함수</td></tr>
+<tr><td><code>ScheduleService.cpp</code></td><td>실행 순서</td><td>표시 → 실행 → 결과 저장</td></tr>
+<tr><td><code>DatabaseManager.cpp</code></td><td>저장</td><td><code>claimScheduleRun</code>이 중복을 막는다</td></tr>
+<tr><td><code>HTTPServer.cpp</code></td><td>API</td><td>조회·추가·교체·삭제</td></tr>
+</table>
+</section>
+
+<section>
+<h2>2. 흐름 그림</h2>
+<svg viewBox="0 0 880 190" role="img" aria-label="예약 실행 흐름">
+<defs><marker id="a27" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#8a93a6"/></marker></defs>
+<rect class="b" x="5" y="30" width="140" height="50" rx="8"/><text x="75" y="51" text-anchor="middle">매분 깨어남</text><text x="75" y="68" text-anchor="middle">예약 목록 읽기</text>
+<rect class="y" x="190" y="30" width="150" height="50" rx="8"/><text x="265" y="51" text-anchor="middle">지금 만기인가?</text><text x="265" y="68" text-anchor="middle">(2분 안)</text>
+<rect class="y" x="385" y="30" width="150" height="50" rx="8"/><text x="460" y="51" text-anchor="middle">처리함 표시</text><text x="460" y="68" text-anchor="middle">1행 바뀌었나?</text>
+<rect class="g" x="580" y="30" width="130" height="50" rx="8"/><text x="645" y="60" text-anchor="middle">명령 실행</text>
+<rect class="b" x="755" y="30" width="120" height="50" rx="8"/><text x="815" y="60" text-anchor="middle">결과 저장</text>
+<rect class="r" x="265" y="130" width="270" height="40" rx="8"/><text x="400" y="155" text-anchor="middle">아니오 → 실행하지 않음</text>
+<path class="l" d="M145,55 H185" marker-end="url(#a27)"/><path class="l" d="M340,55 H380" marker-end="url(#a27)"/><path class="l" d="M535,55 H575" marker-end="url(#a27)"/><path class="l" d="M710,55 H750" marker-end="url(#a27)"/>
+<path class="ld" d="M300,80 V125" marker-end="url(#a27)"/><path class="ld" d="M460,80 V125" marker-end="url(#a27)"/>
+</svg>
+</section>
+
+<section>
+<h2>3. 코드 해설</h2>
+<h3>3.1 실행하기 전에 표시한다</h3>
+<pre class="after"><code>UPDATE schedules SET handled_until = ?1, …
+WHERE schedule_id = ?3 AND enabled = 1 AND handled_until &lt; ?1;</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>조건 확인과 표시를 한 문장으로 끝낸다. 1행이 바뀌었을 때만 실행한다.</div>
+<div><b>왜 이렇게 했나</b><br>실행 뒤에 표시하면, 실행 직후 서버가 꺼졌을 때 다시 켜진 서버가 또 실행한다.</div>
+<div><b>빼면</b><br>목록을 읽은 뒤 사용자가 지우거나 고친 예약도 실행된다.</div>
+</div>
+<p>대가도 있다. 표시 직후 서버가 꺼지면 그 예약은 실행되지 않는다. 기기 제어는 두 번보다 한 번 빠지는 쪽이 안전하다(최대 한 번, at-most-once).</p>
+<h3>3.2 날짜가 아니라 시각을 기억한다</h3>
+<pre class="before"><code>if (schedule.lastRunDate == today) return;   // 오늘 실행했으면 끝</code></pre>
+<pre class="after"><code>if (utcText &lt;= schedule.handledUntilUtc) continue;   // 이 시점까지 처리했으면 끝</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>"어느 시점까지 처리했는지"를 저장한다.</div>
+<div><b>왜 이렇게 했나</b><br>아침에 실행된 예약을 저녁으로 고치면 저녁에도 실행돼야 한다.</div>
+<div><b>빼면</b><br>고친 날에는 조용히 실행되지 않는다. 처음 설계에 있던 결함이다.</div>
+</div>
+<h3>3.3 요일은 한국 날짜로 센다</h3>
+<pre class="after"><code>const int64_t today = floorDiv(nowSeconds + kLocalOffsetSeconds, kSecondsPerDay);
+for (const int64_t day : {today, today - 1}) { … }</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>9시간을 더한 날짜로 요일을 정하고, 어제 것도 함께 본다.</div>
+<div><b>왜 이렇게 했나</b><br>서버 PC는 UTC라 한국의 화요일 아침이 아직 월요일이다.</div>
+<div><b>빼면</b><br>아침 예약이 하루 어긋나고, 23:59 예약은 자정을 넘기면 놓친다.</div>
+</div>
+</section>
+
+<section>
+<h2>4. 용어 풀이</h2>
+<ul>
+<li><b>멱등성</b>: 여러 번 시도해도 결과가 한 번 한 것과 같은 성질.</li>
+<li><b>at-most-once</b>: 빠질 수는 있어도 두 번 실행되지는 않는다는 보장.</li>
+<li><b>비트마스크</b>: 요일 7개를 정수 하나의 비트로 저장하는 방법.</li>
+<li><b>순수 함수</b>: 같은 입력이면 항상 같은 결과를 주고 바깥을 바꾸지 않는 함수.</li>
+</ul>
+</section>
+
+<section>
+<h2>5. 이해도 질문</h2>
+<div class="q">Q1. 문자 발송 예약이라면 "표시 먼저"와 "실행 먼저" 중 무엇이 나을까?</div>
+<div class="q">Q2. 예약이 PC를 강제로 끄지 않게 한 이유는?</div>
+<div class="q">Q3. DB의 <code>user_version</code>을 올리지 않고 표만 추가한 이유는?</div>
+</section>
+
+<section>
+<h2>6. 응용 실습 — 다음 실행 시각</h2>
+<p><b>목표</b>: 오늘 요일(0=월), 지금 분, 예약 요일 마스크, 예약 분을 받아 며칠 뒤 실행되는지(0~7) 돌려주는 순수 함수를 만든다. <b>고칠 파일</b>: 새 브랜치나 <code>learning/exercise-schedule/</code> 사본에서 한다. <b>완료 기준</b>: 화요일 08:00에 "화 07:30"이면 7, "화 09:00"이면 0, "수 07:30"이면 1.</p>
+<details><summary>힌트</summary><p>0부터 7까지 더해 보며 요일 비트를 확인한다. 0일 뒤는 예약 시각이 아직 남았을 때만 맞다.</p></details>
+<details><summary>정답</summary><pre><code>std::optional&lt;int&gt; daysUntilNext(int weekday, int nowMinute, unsigned daysMask, int minuteOfDay) {
+    for (int offset = 0; offset &lt;= 7; ++offset) {
+        if (!(daysMask &amp; (1u &lt;&lt; ((weekday + offset) % 7)))) continue;
+        if (offset == 0 &amp;&amp; minuteOfDay &lt;= nowMinute) continue;
+        return offset;
+    }
+    return std::nullopt;   // 요일을 하나도 고르지 않음
+}</code></pre></details>
+</section>
+</main>
+</body>
+</html>

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include "DriverType.hpp"
 #include "Result.hpp"
+#include "Schedule.hpp"
 // timestamp는 DB 저장 형식(UTC, "YYYY-MM-DD HH:MM:SS")
 struct EnergyLog{
     std::string timestamp;
@@ -81,12 +82,26 @@ public:
     Result<std::optional<std::string>> latestHistoryTime();
     // cutoffUtc보다 오래된 이력·숨김 기기·고아 행을 한 트랜잭션으로 지운다. 안전장치에 걸리면 아무것도 지우지 않는다
     Result<PurgeResult> purgeExpired(const std::string& cutoffUtc, double maxDeleteRatio = 0.5);
+
+    // ---- 예약. 숨긴 기기의 예약은 없는 것으로 다룬다(기기를 복구하면 다시 보인다) ----
+    Result<std::vector<Schedule>> loadSchedules();
+    // 없는·숨긴 기기 DeviceNotFound, 보이는 예약이 maxCount개면 ScheduleLimit
+    Result<Schedule> insertSchedule(const ScheduleInput& input, const std::string& nowUtc, int maxCount);
+    Result<Schedule> updateSchedule(int64_t scheduleId, const ScheduleInput& input, const std::string& nowUtc);
+    Status deleteSchedule(int64_t scheduleId);
+    // 이 시점을 "처리함"으로 저장한다. 꺼졌거나 지워졌거나 이미 처리했으면(그 사이 수정 포함) false
+    bool claimScheduleRun(int64_t scheduleId, const ScheduleOccurrence& occurrence);
+    // 그 사이 사용자가 예약을 고쳤으면 저장하지 않는다
+    bool saveScheduleResult(int64_t scheduleId, const ScheduleOccurrence& occurrence, const std::string& result);
 private:
     // 아래 *Locked 함수는 호출자가 mutex_를 이미 잡았다고 가정한다
     void closeLocked();
     bool execLocked(const char* sql, const char* failLogPrefix);
     bool initEnergyTableLocked();
     bool initHistoryTableLocked();
+    bool initScheduleTableLocked();
+    Result<bool> isActiveDeviceLocked(const std::string& deviceId);
+    Result<Schedule> findScheduleLocked(int64_t scheduleId);
     bool migrateToV1Locked();
     bool writeSnapshotLocked(const std::string& destinationPath);
     bool backupLocked(const std::string& dbPath, int currentVersion, const std::string& timestampUtc);

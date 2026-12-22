@@ -128,6 +128,11 @@ bool DatabaseManager::init(const std::string& dbPath, const std::string& backupT
         closeLocked();
         return false;
     }
+    // 표를 추가하기만 하므로 스키마 버전을 올리지 않는다. 이전 실행 파일도 이 DB를 그대로 열 수 있다
+    if (!initScheduleTableLocked()) {
+        closeLocked();
+        return false;
+    }
     std::cout << "[DB] SQLite 로드 성공 (" << dbPath << ")" << std::endl;
     return true;
 }
@@ -758,13 +763,15 @@ Result<PurgeResult> DatabaseManager::purgeLocked(const std::string& cutoffUtc, d
     if (!expiredDevices) return fail("숨김 기기 삭제");
     purged.deletedDevices = *expiredDevices;
 
-    // 기기 행이 없는 통계·이력. 시계와 무관하므로 비율 검사에 넣지 않는다
+    // 기기 행이 없는 통계·이력·예약(방금 지운 기기의 예약 포함). 시계와 무관하므로 비율 검사에 넣지 않는다
     const auto orphanStats = deleteLocked("DELETE FROM device_energy_stats WHERE NOT EXISTS "
         "(SELECT 1 FROM devices d WHERE d.device_id = device_energy_stats.device_id);", nullptr);
     const auto orphanLogs = deleteLocked("DELETE FROM state_history_logs WHERE NOT EXISTS "
         "(SELECT 1 FROM devices d WHERE d.device_id = state_history_logs.device_id);", nullptr);
-    if (!orphanStats || !orphanLogs) return fail("고아 행 삭제");
-    purged.deletedOrphans = *orphanStats + *orphanLogs;
+    const auto orphanSchedules = deleteLocked("DELETE FROM schedules WHERE NOT EXISTS "
+        "(SELECT 1 FROM devices d WHERE d.device_id = schedules.device_id);", nullptr);
+    if (!orphanStats || !orphanLogs || !orphanSchedules) return fail("고아 행 삭제");
+    purged.deletedOrphans = *orphanStats + *orphanLogs + *orphanSchedules;
     return Purge::success(purged);
 }
 
@@ -820,6 +827,7 @@ Status DatabaseManager::purgeDeviceRecordsLocked(const std::string& id) {
     const char* const sqls[] = {
         "DELETE FROM device_energy_stats WHERE device_id = ?;",
         "DELETE FROM state_history_logs WHERE device_id = ?;",
+        "DELETE FROM schedules WHERE device_id = ?;",
         "DELETE FROM devices WHERE device_id = ? AND deleted_at IS NOT NULL;",
     };
     for (const char* sql : sqls) {
@@ -832,4 +840,185 @@ Status DatabaseManager::purgeDeviceRecordsLocked(const std::string& id) {
         }
     }
     return Status::success();
+}
+
+// ---- 예약 ----
+
+namespace {
+
+const char* const kVisibleScheduleSelect =
+    "SELECT s.schedule_id, s.device_id, s.command, s.time_local, s.days_mask, s.enabled, s.handled_until, "
+    "s.last_run_date, s.last_result FROM schedules s JOIN devices d ON d.device_id = s.device_id "
+    "WHERE d.deleted_at IS NULL";
+
+std::string columnText(sqlite3_stmt* stmt, int column) {
+    const char* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, column));
+    return text ? text : "";
+}
+
+// 손으로 고친 DB처럼 시각을 읽을 수 없는 행은 nullopt
+std::optional<Schedule> readScheduleRow(sqlite3_stmt* stmt) {
+    const auto minuteOfDay = ScheduleRules::parseTime(columnText(stmt, 3));
+    if (!minuteOfDay) return std::nullopt;
+    Schedule schedule;
+    schedule.scheduleId = sqlite3_column_int64(stmt, 0);
+    schedule.input.deviceId = columnText(stmt, 1);
+    schedule.input.turnOn = columnText(stmt, 2) == "ON";
+    schedule.input.minuteOfDay = *minuteOfDay;
+    schedule.input.daysMask = static_cast<unsigned>(sqlite3_column_int(stmt, 4));
+    schedule.input.enabled = sqlite3_column_int(stmt, 5) != 0;
+    schedule.handledUntilUtc = columnText(stmt, 6);
+    schedule.lastRunDate = columnText(stmt, 7);
+    schedule.lastResult = columnText(stmt, 8);
+    return schedule;
+}
+
+// 저장·수정 SQL의 1~6번 자리에 같은 순서로 넣는다
+void bindScheduleInput(sqlite3_stmt* stmt, const ScheduleInput& input, const std::string& nowUtc) {
+    sqlite3_bind_text(stmt, 1, input.deviceId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, input.turnOn ? "ON" : "OFF", -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 3, ScheduleRules::formatTime(input.minuteOfDay).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 4, static_cast<int>(input.daysMask));
+    sqlite3_bind_int(stmt, 5, input.enabled ? 1 : 0);
+    sqlite3_bind_text(stmt, 6, nowUtc.c_str(), -1, SQLITE_TRANSIENT);
+}
+
+}  // namespace
+
+bool DatabaseManager::initScheduleTableLocked() {
+    return execLocked("CREATE TABLE IF NOT EXISTS schedules("
+                      "schedule_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      "device_id TEXT NOT NULL, "
+                      "command TEXT NOT NULL, "
+                      "time_local TEXT NOT NULL, "
+                      "days_mask INTEGER NOT NULL, "
+                      "enabled INTEGER NOT NULL, "
+                      "handled_until TEXT NOT NULL, "
+                      "last_run_date TEXT, "
+                      "last_result TEXT);", "[DB] 예약 테이블 생성 에러: ");
+}
+
+Result<bool> DatabaseManager::isActiveDeviceLocked(const std::string& deviceId) {
+    auto stmt = prepareStatement(db_, "SELECT 1 FROM devices WHERE device_id = ? AND deleted_at IS NULL;");
+    if (stmt) {
+        sqlite3_bind_text(stmt.get(), 1, deviceId.c_str(), -1, SQLITE_TRANSIENT);
+        const int step = sqlite3_step(stmt.get());
+        if (step == SQLITE_ROW || step == SQLITE_DONE) return Result<bool>::success(step == SQLITE_ROW);
+    }
+    std::cerr << "[DB 에러] 예약 기기 확인 실패: " << sqlite3_errmsg(db_) << std::endl;
+    return Result<bool>::failure(ErrorCode::Internal, "예약 기기 확인 실패");
+}
+
+Result<Schedule> DatabaseManager::findScheduleLocked(int64_t scheduleId) {
+    auto stmt = prepareStatement(db_, std::string(kVisibleScheduleSelect) + " AND s.schedule_id = ?;");
+    if (stmt) {
+        sqlite3_bind_int64(stmt.get(), 1, scheduleId);
+        const int step = sqlite3_step(stmt.get());
+        if (step == SQLITE_DONE) return Result<Schedule>::failure(ErrorCode::ScheduleNotFound, "없는 예약");
+        if (step == SQLITE_ROW) {
+            if (auto schedule = readScheduleRow(stmt.get())) return Result<Schedule>::success(std::move(*schedule));
+        }
+    }
+    std::cerr << "[DB 에러] 예약 조회 실패: " << sqlite3_errmsg(db_) << std::endl;
+    return Result<Schedule>::failure(ErrorCode::Internal, "예약 조회 실패");
+}
+
+Result<std::vector<Schedule>> DatabaseManager::loadSchedules() {
+    using Schedules = Result<std::vector<Schedule>>;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return Schedules::failure(ErrorCode::Internal, "DB가 열려 있지 않음");
+    auto stmt = prepareStatement(db_, std::string(kVisibleScheduleSelect) + " ORDER BY s.schedule_id;");
+    std::vector<Schedule> schedules;
+    int step = SQLITE_ERROR;
+    while (stmt && (step = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        if (auto schedule = readScheduleRow(stmt.get())) schedules.push_back(std::move(*schedule));
+        else std::cerr << "[DB] 시각을 읽을 수 없는 예약을 건너뜁니다 (" << sqlite3_column_int64(stmt.get(), 0) << ")" << std::endl;
+    }
+    if (step == SQLITE_DONE) return Schedules::success(std::move(schedules));
+    std::cerr << "[DB 에러] 예약 목록 조회 실패: " << sqlite3_errmsg(db_) << std::endl;
+    return Schedules::failure(ErrorCode::Internal, "예약 목록 조회 실패");
+}
+
+Result<Schedule> DatabaseManager::insertSchedule(const ScheduleInput& input, const std::string& nowUtc, int maxCount) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return Result<Schedule>::failure(ErrorCode::Internal, "DB가 열려 있지 않음");
+    const auto active = isActiveDeviceLocked(input.deviceId);
+    if (!active.ok()) return Result<Schedule>::failure(active.error.code, active.error.message);
+    if (!*active.value) return Result<Schedule>::failure(ErrorCode::DeviceNotFound, "없거나 숨긴 기기");
+    const auto count = countLocked("SELECT COUNT(*) FROM schedules s JOIN devices d ON d.device_id = s.device_id "
+                                   "WHERE d.deleted_at IS NULL;", nullptr);
+    if (!count) return Result<Schedule>::failure(ErrorCode::Internal, "예약 개수 조회 실패");
+    if (*count >= maxCount) return Result<Schedule>::failure(ErrorCode::ScheduleLimit, "예약 개수 초과");
+
+    auto stmt = prepareStatement(db_, "INSERT INTO schedules(device_id, command, time_local, days_mask, enabled, handled_until) "
+                                      "VALUES(?, ?, ?, ?, ?, ?);");
+    if (stmt) bindScheduleInput(stmt.get(), input, nowUtc);
+    if (!stmt || sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        std::cerr << "[DB 에러] 예약 저장 실패: " << sqlite3_errmsg(db_) << std::endl;
+        return Result<Schedule>::failure(ErrorCode::Internal, "예약 저장 실패");
+    }
+    return findScheduleLocked(sqlite3_last_insert_rowid(db_));
+}
+
+Result<Schedule> DatabaseManager::updateSchedule(int64_t scheduleId, const ScheduleInput& input, const std::string& nowUtc) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return Result<Schedule>::failure(ErrorCode::Internal, "DB가 열려 있지 않음");
+    const auto existing = findScheduleLocked(scheduleId);
+    if (!existing.ok()) return existing;
+    const auto active = isActiveDeviceLocked(input.deviceId);
+    if (!active.ok()) return Result<Schedule>::failure(active.error.code, active.error.message);
+    if (!*active.value) return Result<Schedule>::failure(ErrorCode::DeviceNotFound, "없거나 숨긴 기기");
+
+    auto stmt = prepareStatement(db_, "UPDATE schedules SET device_id = ?, command = ?, time_local = ?, days_mask = ?, "
+                                      "enabled = ?, handled_until = ? WHERE schedule_id = ?;");
+    if (stmt) {
+        bindScheduleInput(stmt.get(), input, nowUtc);
+        sqlite3_bind_int64(stmt.get(), 7, scheduleId);
+    }
+    if (!stmt || sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        std::cerr << "[DB 에러] 예약 수정 실패: " << sqlite3_errmsg(db_) << std::endl;
+        return Result<Schedule>::failure(ErrorCode::Internal, "예약 수정 실패");
+    }
+    return findScheduleLocked(scheduleId);
+}
+
+Status DatabaseManager::deleteSchedule(int64_t scheduleId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return Status::failure(ErrorCode::Internal, "DB가 열려 있지 않음");
+    const auto existing = findScheduleLocked(scheduleId);
+    if (!existing.ok()) return Status{existing.error};
+    auto stmt = prepareStatement(db_, "DELETE FROM schedules WHERE schedule_id = ?;");
+    if (stmt) sqlite3_bind_int64(stmt.get(), 1, scheduleId);
+    if (stmt && sqlite3_step(stmt.get()) == SQLITE_DONE) return Status::success();
+    std::cerr << "[DB 에러] 예약 삭제 실패: " << sqlite3_errmsg(db_) << std::endl;
+    return Status::failure(ErrorCode::Internal, "예약 삭제 실패");
+}
+
+bool DatabaseManager::claimScheduleRun(int64_t scheduleId, const ScheduleOccurrence& occurrence) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return false;
+    auto stmt = prepareStatement(db_, "UPDATE schedules SET handled_until = ?1, last_run_date = ?2, last_result = NULL "
+                                      "WHERE schedule_id = ?3 AND enabled = 1 AND handled_until < ?1;");
+    if (stmt) {
+        sqlite3_bind_text(stmt.get(), 1, occurrence.utcText.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt.get(), 2, occurrence.localDate.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt.get(), 3, scheduleId);
+        if (sqlite3_step(stmt.get()) == SQLITE_DONE) return sqlite3_changes(db_) == 1;
+    }
+    std::cerr << "[DB 에러] 예약 실행 표시 실패, 실행하지 않습니다: " << sqlite3_errmsg(db_) << std::endl;
+    return false;
+}
+
+bool DatabaseManager::saveScheduleResult(int64_t scheduleId, const ScheduleOccurrence& occurrence, const std::string& result) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return false;
+    auto stmt = prepareStatement(db_, "UPDATE schedules SET last_result = ? WHERE schedule_id = ? AND handled_until = ?;");
+    if (stmt) {
+        sqlite3_bind_text(stmt.get(), 1, result.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt.get(), 2, scheduleId);
+        sqlite3_bind_text(stmt.get(), 3, occurrence.utcText.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt.get()) == SQLITE_DONE) return true;
+    }
+    std::cerr << "[DB 에러] 예약 결과 저장 실패: " << sqlite3_errmsg(db_) << std::endl;
+    return false;
 }

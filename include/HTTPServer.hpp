@@ -14,18 +14,21 @@
 #include "Result.hpp"
 class DeviceManager;
 class CommissioningService;
+class ScheduleService;
 struct JobStatus;
 namespace httplib { class Server; struct Request; struct Response; }
 
 class HTTPServer{
 public:
     // commissioning: E3·E8이 쓰는 등록 작업 서비스. 서버보다 오래 살아야 한다(main에서 먼저 선언)
+    // schedules: 예약 서비스(수명 조건은 같다). nullptr이면 예약 경로를 열지 않는다
     HTTPServer(DeviceManager& deviceManager, CommissioningService& commissioning, std::string apiToken, int port = 8000,
-               std::string bindAddress = "0.0.0.0");
+               std::string bindAddress = "0.0.0.0", ScheduleService* schedules = nullptr);
     // 인증 방식과 시계를 주입한다(테스트용). clock은 서버보다 오래 살아야 한다.
     // authenticator가 null이면 std::invalid_argument(인증 없는 서버를 만들지 않는다)
     HTTPServer(DeviceManager& deviceManager, CommissioningService& commissioning,
-               std::shared_ptr<const Authenticator> authenticator, int port, std::string bindAddress, const Clock& clock);
+               std::shared_ptr<const Authenticator> authenticator, int port, std::string bindAddress, const Clock& clock,
+               ScheduleService* schedules = nullptr);
     ~HTTPServer();
 
     // 락: start는 생명주기 락을 쥔 채 실행 상태 락을 잡는다(생명주기 → 실행 상태).
@@ -44,6 +47,7 @@ public:
 private:
 DeviceManager& mDeviceManager;
     CommissioningService& mCommissioning;
+    ScheduleService* mSchedules;
     std::shared_ptr<const Authenticator> mAuthenticator;
     AuthFailureMonitor mAuthFailureMonitor;
     int mPort;
@@ -82,4 +86,8 @@ DeviceManager& mDeviceManager;
     ApiResponse handleGetDeviceState(const httplib::Request& request);
     ApiResponse handleGetDeviceEnergy(const httplib::Request& request);
     ApiResponse handleGetDeviceEnergyHistory(const httplib::Request& request);
+    ApiResponse handleGetSchedules();
+    ApiResponse handleCreateSchedule(const std::string& requestBody);
+    ApiResponse handleUpdateSchedule(const httplib::Request& request);
+    ApiResponse handleDeleteSchedule(const httplib::Request& request);
 };

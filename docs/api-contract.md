@@ -2,7 +2,7 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 / 상태 | **v2.2 / 승인됨** (2026-12-22, 사용자, `docs/22` D1~D5). v2.2는 MINOR: E1 `offlineSince`, E2 `force`·409 `PC_AGENT_UNAVAILABLE`. 예약(E9~E12)은 구현할 때 같은 v2.2에 추가한다. 이전 v2.1 (2026-11-29, 사용자, 협업현황 결정 94 — 14b D7). v2.0 승인 2026-11-28(초안 2026-11-17 작성 → 11-18~24 수정 → 14번 확정 U-1~U-8). v2.1은 MINOR: 입력 상한 3건만 추가(정상 입력 동작 같음) |
+| 버전 / 상태 | **v2.2 / 승인됨** (2026-12-22, 사용자, `docs/22` D1~D5). v2.2는 MINOR: E1 `offlineSince`, E2 `force`·409 `PC_AGENT_UNAVAILABLE`, 예약 E9~E12. 이전 v2.1 (2026-11-29, 사용자, 협업현황 결정 94 — 14b D7). v2.0 승인 2026-11-28(초안 2026-11-17 작성 → 11-18~24 수정 → 14번 확정 U-1~U-8). v2.1은 MINOR: 입력 상한 3건만 추가(정상 입력 동작 같음) |
 | 기준 코드 | 서버 main `2290159`(14b-4, v2.0 기준은 `4e13d7d`) (전환일 태그 `v2.0-deploy-1`). 설계 `docs/02_설계.md`, ADR-003·006·007·009·011 |
 | 이전 버전 | `docs/archive/api-contract-v1.0.md` v1.0 (승인 2026-11-16, As-Is, 1차 운영 `v1.0-deploy-1`) |
 | 원본·규칙 | 원본은 서버 저장소 `docs/api-contract.md`. 앱은 사본 `docs/api-contract.md`를 두고 첫 줄에 "원본 v2.2 기준"을 적는다. 서버 먼저, 앱 나중. 바꿀 때마다 버전을 올리고 변경 이력에 적는다 |
@@ -36,9 +36,11 @@
 | 401 | `UNAUTHORIZED` | 인증에 실패했습니다. | 토큰 없음·틀림. `WWW-Authenticate: Bearer`. POST도 본문 정상 전달(N-03(신규) 수정) |
 | 404 | `DEVICE_NOT_FOUND` | 등록되지 않은 기기입니다. | 없는·삭제(숨김)된 기기 |
 | 404 | `JOB_NOT_FOUND` | 없는 등록 작업입니다. | 없는 작업(서버 재시작 후 포함), 형식이 틀린 `jobId` |
+| 404 | `SCHEDULE_NOT_FOUND` | 없는 예약입니다. | 없는 예약, 형식이 틀린 `scheduleId`, 삭제(숨김)한 기기의 예약 (v2.2) |
 | 404 | `NOT_FOUND` | 없는 경로입니다. | 없는 경로, 형식이 틀린 `{deviceId}` |
 | 409 | `COMMAND_BLOCKED` | 기기 드라이버가 명령을 막았습니다. | E2 |
 | 409 | `PC_AGENT_UNAVAILABLE` | PC가 종료 신호를 받지 못해 전원을 끄지 않았습니다. | E2 (v2.2) |
+| 409 | `SCHEDULE_LIMIT` | 예약은 최대 50개까지 만들 수 있습니다. | E10 (v2.2) |
 | 409 | `COMMISSION_BUSY` | 다른 기기 등록이 진행 중입니다. | E3 (동시 1개) |
 | 413 | `PAYLOAD_TOO_LARGE` | 요청 본문이 너무 큽니다. | 16KiB 초과. 서버가 본문을 다 받기 전에 연결이 끊길 수 있으므로 앱은 본문 없이도 처리 |
 | 500 | `INTERNAL_ERROR` | 서버 내부 오류입니다. | |
@@ -67,8 +69,12 @@
 | E5 | GET | `/api/devices/{deviceId}/state` | 상태 1건 | 없는 기기 404 |
 | E6 | GET | `/api/devices/{deviceId}/energy` | 현재 전력·누적 | 키·상태코드 변경 |
 | E7 | GET | `/api/devices/{deviceId}/energy/history` | 기록·집계 | 파라미터·키·시각 형식 |
+| E9 | GET | `/api/schedules` | 예약 목록 | **v2.2 신규** |
+| E10 | POST | `/api/schedules` | 예약 추가 | **v2.2 신규** |
+| E11 | PUT | `/api/schedules/{scheduleId}` | 예약 전체 교체(켜고 끄기 포함) | **v2.2 신규** |
+| E12 | DELETE | `/api/schedules/{scheduleId}` | 예약 삭제 | **v2.2 신규** |
 
-경로는 v1.0과 같다(E8만 추가). `DELETE /api/devices/{id}` 안은 앱 변경만 늘어 채택 안 함.
+경로는 v1.0과 같다(E8, v2.2의 E9~E12만 추가). `DELETE /api/devices/{id}` 안은 앱 변경만 늘어 채택 안 함.
 
 ## 3. 엔드포인트 상세
 
@@ -217,6 +223,33 @@
 | TCP_DIY 기기 | 400 `UNSUPPORTED_OPERATION` |
 | 파라미터 오류(위 조건) | 400 `INVALID_REQUEST` |
 
+### E9~E12. 예약 `/api/schedules` (v2.2)
+
+예약 하나: `{"scheduleId": 3, "deviceId": "SN12345", "command": "ON", "time": "07:30", "days": ["MON", "TUE"], "enabled": true, "lastRunDate": "2026-12-22", "lastResult": "SUCCEEDED"}`
+
+| 필드 | 보내기 | 설명 |
+|---|---|---|
+| `scheduleId` | 안 보냄 | 서버가 붙이는 정수 |
+| `deviceId` | 필수 | 1~64바이트 |
+| `command` | 필수 | `"ON"` / `"OFF"` |
+| `time` | 필수 | `HH:MM`(두 자리씩, 00:00~23:59), **+09:00 고정** |
+| `days` | 필수 | `MON`·`TUE`·`WED`·`THU`·`FRI`·`SAT`·`SUN` 중 하나 이상, 중복 불가. 응답은 월요일부터 |
+| `enabled` | 필수 | `false`면 실행하지 않음 |
+| `lastRunDate` | 안 보냄 | 마지막으로 실행한 날(+09:00). 없으면 `null` |
+| `lastResult` | 안 보냄 | `SUCCEEDED`, `ACCEPTED`(지연 수락, 예: PC 끄기 45초), 또는 §1.1·E8의 오류 코드. 실행 전이거나 결과를 저장하지 못했으면 `null` |
+
+| # | 요청 | 성공 | 오류 |
+|---|---|---|---|
+| E9 | 없음 | 200 `{"schedules": [예약…]}` | |
+| E10 | 필수 필드 5개 | **201** 예약 | 400, 404 `DEVICE_NOT_FOUND`, 409 `SCHEDULE_LIMIT` |
+| E11 | 필수 필드 5개(전체 교체) | 200 예약 | 400, 404 `SCHEDULE_NOT_FOUND`·`DEVICE_NOT_FOUND` |
+| E12 | 없음 | 200 `{"scheduleId": 3}` | 404 `SCHEDULE_NOT_FOUND` |
+
+- 같은 시점은 한 번만 실행한다. 서버가 꺼져 있어 늦었으면 2분 안에서만 실행하고, 더 지났으면 건너뛴다(기록 없음).
+- 만들거나 고친 순간보다 앞선 시점은 실행하지 않는다. 07:30에 `07:30` 예약을 만들면 다음 해당 요일부터다.
+- 예약은 강제로 끄지 않는다. PC가 종료 신호를 받지 못하면 전원을 유지하고 `lastResult`가 `PC_AGENT_UNAVAILABLE`이 된다. 이미 꺼진 PC를 끄는 예약은 `COMMAND_BLOCKED`다. 실패해도 다시 시도하지 않는다.
+- 삭제(숨김)한 기기의 예약은 목록에 없고 실행되지 않는다. 같은 기기를 다시 등록해 복구하면 다시 나온다.
+
 ## 4. 앱 구현 가이드
 
 1. 성공 판정은 HTTP 상태코드(2xx). E2의 202는 "접수, 나중에 실행".
@@ -289,4 +322,5 @@ MAJOR 아님: E7 `from/to/period/limit` 추가(MINOR, APP-REQ) / E7 순서 설�
 | | 2026-11-24 | E3 종료 중 502 `DEVICE_UNREACHABLE`, TCP_DIY 빈 `payload`인데 접속 주소가 LAN IPv4가 아니면 400(K18·K19, 결정 59) | REQ-10 | ✅ 13b | ⬜ |
 | v2.0 | 2026-11-28 | 초안 확정(14번 U-1~U-8): 머리 표·§7 정리, 413 문구, E3 409 "대기·실행 중", E8 형식 틀린 `jobId` 404, 제한 시간 실측(K-1 최대 37.2초 → 180초 유지, K-12 약 10초) | REQ-10·11·12·13, 결정 70~ | ✅ `4e13d7d` | ⬜ |
 | v2.1 | 2026-11-29 | MINOR(14b A-6·D7): E3 `driverTypes` 최대 3개·중복 불가, E3 `payload` `MT:` 256바이트 이하, E2·E4 본문 `deviceId` 1~64바이트(넘으면 400). 정상 입력 동작은 같음 | REQ-10, REQ-13, S2-07·08 | ✅ `2290159` | ⬜ |
+| v2.2 | 2026-12-22 | MINOR: 예약 E9~E12 신규, `SCHEDULE_NOT_FOUND`·`SCHEDULE_LIMIT` | REQ-27 | ✅ C5(배포 전) | ⬜ |
 | v2.2 | 2026-12-22 | MINOR: E1 `offlineSince`, E2 `force`(선택)·409 `PC_AGENT_UNAVAILABLE`. **동작 변경**: PC 에이전트가 신호를 받지 못하면 202 대신 409(전원 유지) | REQ-21, REQ-24 | ✅ C4(배포 전) | ⬜ |

@@ -11,6 +11,8 @@ add_executable(hac_tests
     unit/UtcTimeTest.cpp
     unit/PeriodicTasksTest.cpp
     integration/BackupServiceTest.cpp
+    unit/ScheduleRulesTest.cpp
+    integration/ScheduleServiceTest.cpp
     unit/EnergyAggregationTest.cpp
     unit/FakeClockTest.cpp
     unit/DelayedCommandSchedulerTest.cpp
