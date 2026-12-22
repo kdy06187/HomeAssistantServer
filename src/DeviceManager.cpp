@@ -3,6 +3,7 @@
 #include "DatabaseManager.hpp"
 #include "UtcTime.hpp"
 #include "RequestValidation.hpp"
+#include <sstream>
 #include <algorithm>
 #include <iostream>
 #include <chrono>
@@ -126,12 +127,15 @@ std::string DeviceManager::getProtocolString(ProtocolType type) {
 }
 //기기 상태 업데이트
 bool DeviceManager::updateDeviceState(std::string id, std::string newState){
+    const auto now = clock_.utcNow();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = devices_.find(id);
         if(it == devices_.end()) return false;
         if (it->second.state == newState) return true;
         it -> second.state = newState;
+        if (newState == "OFFLINE") it->second.offlineSince = now;
+        else it->second.offlineSince.reset();
     }
     // 같은 기기의 동시 갱신이 DB에 역순으로 쓰일 수 있으나 주기 헬스체크가 바로잡는다
     int isActive = (newState == "ON" || newState == "TURN_ON") ? 1 : 0;
@@ -142,7 +146,7 @@ bool DeviceManager::updateDeviceState(std::string id, std::string newState){
 
 // 기기 제어
 // 반환하는 state는 응답에 그대로 쓰는 "명령 처리 후 상태"다(미등록은 UNKNOWN, 하드웨어를 안 건드렸으면 현재 상태)
-CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceCommand& command){
+CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceCommand& command, bool force){
     Device targetDevice;
     ProtocolDriver* protocolDriver = nullptr;
     // 기기와 프로토콜 드라이버를 락 안에서 복사해 두고, 드라이버 호출은 모두 락 밖에서 한다
@@ -171,9 +175,9 @@ CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceC
     }
     if (pendingCommand) scheduler_.cancel(id, "다른 명령");
 
-    DriverResult action = deviceDrivers_.executeDriversForDevice(targetDevice, command);
+    DriverResult action = deviceDrivers_.executeDriversForDevice(targetDevice, command, force);
     if (!action.proceed_hardware) {
-        return CommandResult{CommandOutcome::Failed, Error{ErrorCode::CommandBlocked, "blocked by device driver"}, currentState, 0};
+        return CommandResult{CommandOutcome::Failed, Error{action.blockReason, "blocked by device driver"}, currentState, 0};
     }
 
     if (action.delay_seconds > 0) {
@@ -440,9 +444,10 @@ std::string DeviceManager::getDeviceState(std::string id, bool isManualRefresh) 
     return result.ok() ? *result.value : "UNKNOWN";
 }
 void DeviceManager::runHealthCheck() {
-    std::cout << "\n[DeviceManager] 모든 기기의 상태 점검 시작..." << std::endl;
-
     const std::vector<Device> devices = getAllDevices();
+    int onlineCount = 0;
+    int unknownCount = 0;
+    std::vector<std::string> offlineIds;
 
     for (const auto& device : devices) {
         if (isShuttingDown_) break;
@@ -450,18 +455,15 @@ void DeviceManager::runHealthCheck() {
             const auto& id = device.id;
             // 우리가 예전에 최적화해 둔 그 함수! (알아서 통신하고, 알아서 DB 업데이트까지 다 함)
             std::string state = this->getDeviceState(id);
-            std::cout << "[DeviceManager] 기기 상태 점검 : " << id << " 현재 상태 ➔ [" << state << "]" << std::endl;
-            if (state == "UNKNOWN" || state == "OFFLINE") {
-                // OFFLINE 저장은 getDeviceState가 이미 했다. UNKNOWN은 "모름"이라 저장된 상태를 바꾸지 않는다
-                std::cerr << "[DeviceManager] 기기 오프라인 : " << id << std::endl;
-            }
+            // 매분 같은 내용을 남기지 않는다. 상태가 바뀐 순간은 updateDeviceState가 남기고, 여기서는 요약용으로 세기만 한다
+            if (state == "OFFLINE") offlineIds.push_back(id);
+            else if (state == "UNKNOWN") ++unknownCount;
+            else ++onlineCount;
             // 상태를 확인한(ON·OFF) 기기만 전력을 조회한다. refreshState가 계약 4값으로 정리해 준다
             const bool stateConfirmed = state == "ON" || state == "OFF";
             if (protocolCapabilities(device.protocol_type).supportsEnergy && stateConfirmed) {
                 const auto energy = readEnergy(id);
-                if (energy.ok() && db_.insertEnergyLog(id, energy.value->totalEnergy_mWh, UtcTime::toDbText(clock_.utcNow()))) {
-                    std::cout << "[DeviceManager] 📊 기기(" << id << ") 시계열 데이터 기록: " << energy.value->totalEnergy_mWh << " mWh" << std::endl;
-                }
+                if (energy.ok()) db_.insertEnergyLog(id, energy.value->totalEnergy_mWh, UtcTime::toDbText(clock_.utcNow()));
             }
         } catch (const std::exception& e) {
             std::cerr << "[DeviceManager] 기기 점검 중 예외 : " << device.id << " (" << e.what() << ")" << std::endl;
@@ -469,7 +471,21 @@ void DeviceManager::runHealthCheck() {
             std::cerr << "[DeviceManager] 기기 점검 중 알 수 없는 예외 : " << device.id << std::endl;
         }
     }
-    std::cout << "[DeviceManager] 점검 완료.\n" << std::endl;
+    if (!isShuttingDown_) logHealthSummaryIfDue(onlineCount, unknownCount, offlineIds);
+}
+
+void DeviceManager::logHealthSummaryIfDue(int onlineCount, int unknownCount, const std::vector<std::string>& offlineIds) {
+    const auto now = clock_.steadyNow();
+    {
+        std::lock_guard<std::mutex> lock(healthSummaryMutex_);
+        if (lastHealthSummaryAt_ && now - *lastHealthSummaryAt_ < kHealthSummaryInterval) return;
+        lastHealthSummaryAt_ = now;
+    }
+    std::ostringstream line;
+    line << "[DeviceManager] 상태 요약: 온라인 " << onlineCount << ", 오프라인 " << offlineIds.size() << ", 모름 " << unknownCount;
+    for (std::size_t i = 0; i < offlineIds.size(); ++i) line << (i == 0 ? " (오프라인: " : ", ") << offlineIds[i];
+    if (!offlineIds.empty()) line << ")";
+    std::cout << line.str() << std::endl;
 }
 
 std::unordered_set<std::string> DeviceManager::activeDeviceIds() {

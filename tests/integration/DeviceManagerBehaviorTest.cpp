@@ -3,6 +3,7 @@
 #include <chrono>
 #include <future>
 #include <thread>
+#include "support/LogCapture.hpp"
 #include "DeviceManager.hpp"
 #include "support/CommissionTestHelper.hpp"
 #include "DatabaseManager.hpp"
@@ -203,6 +204,31 @@ TEST_F(DeviceManagerBehaviorTest, HealthCheckExceptionOnOneDeviceDoesNotSkipTheO
     EXPECT_NO_THROW(manager.runHealthCheck());
 
     EXPECT_EQ(dbState("T_1"), "OFF"); // 순회 순서와 무관하게 정상 기기도 점검됨
+}
+
+// 상태가 그대로면 매분 점검이 아무 줄도 남기지 않고, 바뀐 순간과 1시간 요약만 남긴다
+TEST_F(DeviceManagerBehaviorTest, HealthCheckLogsOnlyChangesAndHourlySummary) {
+    commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
+    tcpFake.stateToReturn = "ON";
+    manager.runHealthCheck();  // 첫 점검: 상태 반영 + 요약
+
+    const auto logsDuring = [&](auto action) {
+        LogCapture capture;
+        capture.start();
+        action();
+        capture.stop();
+        return capture.text();
+    };
+    EXPECT_EQ(logsDuring([&] { manager.runHealthCheck(); }), "");
+
+    tcpFake.stateToReturn = "OFFLINE";
+    const std::string changed = logsDuring([&] { manager.runHealthCheck(); });
+    EXPECT_NE(changed.find("FAKE_1 -> OFFLINE"), std::string::npos);
+    EXPECT_EQ(changed.find("상태 요약"), std::string::npos);
+    EXPECT_EQ(logsDuring([&] { manager.runHealthCheck(); }), "");
+
+    clock.advance(std::chrono::hours(1));
+    EXPECT_NE(logsDuring([&] { manager.runHealthCheck(); }).find("온라인 0, 오프라인 1, 모름 0 (오프라인: FAKE_1)"), std::string::npos);
 }
 
 TEST_F(DeviceManagerBehaviorTest, HealthCheckWithNoDevicesDoesNothing) {

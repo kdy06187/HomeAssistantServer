@@ -87,7 +87,7 @@ protected:
         configPath_ = (dir_ / "registered_devices.txt").string();
         std::ofstream(configPath_) << "SN-1,101\nSN-2,102\n";
         storagePath_ = (dir_ / "chip-tool").string();
-        controller = std::make_unique<MatterController>(runner, fakePinParser, kChipTool, configPath_, storagePath_);
+        controller = std::make_unique<MatterController>(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_);
         ASSERT_TRUE(controller->Initialize());
     }
     void TearDown() override {
@@ -112,6 +112,7 @@ protected:
     std::string storagePath_;
     std::vector<std::string> storageArgs() const { return {"--storage-directory", storagePath_}; }
     FakeChipToolRunner runner;
+    FakeClock clock;
     std::unique_ptr<MatterController> controller;
 };
 
@@ -136,6 +137,41 @@ TEST_F(MatterControllerTest, ControlFailureMarksOfflineAndAutomaticReadIsSkipped
     runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::ok("Data = true"); };
     EXPECT_EQ(controller->readDeviceState("SN-1", true), "ON");  // 수동 새로고침은 실행, 온라인 복구
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+}
+
+// 한 번 끊긴 기기를 조작 없이 다시 찾는다. 재시도가 실패하면 간격을 새로 잰다
+TEST_F(MatterControllerTest, OfflineDeviceIsRetriedAutomaticallyAfterInterval) {
+    const auto interval = MatterController::kOfflineRetryInterval;
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(interval - 1s);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(1s);  // 간격이 찼다: 다시 시도하지만 또 실패
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::ok("Data = true"); };
+    clock.advance(interval);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");  // 복구 뒤에는 매번 읽는다
+    EXPECT_EQ(runner.callsSnapshot().size(), 4u);
+}
+
+// 한 기기의 실패가 다른 기기의 자동 조회를 막지 않는다
+TEST_F(MatterControllerTest, OfflineRetryIsTrackedPerDevice) {
+    runner.respond = [](const std::vector<std::string>& sub) {
+        return sub.size() > 3 && sub[3] == "101" ? FakeChipToolOutput::timeout() : FakeChipToolOutput::ok("Data = false");
+    };
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(controller->readDeviceState("SN-2", false), "OFF");
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 }
 
 TEST_F(MatterControllerTest, ReadStateParsesOnOff) {
@@ -206,7 +242,7 @@ TEST_F(MatterControllerTest, InitializeCreatesPrivateStorageDirectory) {
     EXPECT_EQ(fs::status(storagePath_).permissions() & fs::perms::all, fs::perms::owner_all);
 
     fs::permissions(storagePath_, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
-    MatterController again(runner, fakePinParser, kChipTool, configPath_, storagePath_);
+    MatterController again(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_);
     ASSERT_TRUE(again.Initialize());
     EXPECT_EQ(fs::status(storagePath_).permissions() & fs::perms::all, fs::perms::owner_all);
 }
@@ -215,7 +251,7 @@ TEST_F(MatterControllerTest, InitializeCreatesPrivateStorageDirectory) {
 TEST_F(MatterControllerTest, InitializeFailsWhenStoragePathIsAFile) {
     const std::string filePath = (dir_ / "not-a-dir").string();
     std::ofstream(filePath) << "x";
-    MatterController broken(runner, fakePinParser, kChipTool, configPath_, filePath);
+    MatterController broken(runner, fakePinParser, clock, kChipTool, configPath_, filePath);
     EXPECT_FALSE(broken.Initialize());
 }
 
@@ -754,10 +790,56 @@ TEST_F(MatterControllerTest, ShortCommandAndUnpairDoNotWaitBehindPairingAndAreNo
     EXPECT_EQ(runner.maxRunning.load(), 1);
 }
 
+// ---- 등록 정보 백업 ----
+
+TEST_F(MatterControllerTest, CopyRegistrationCopiesStorageAndMappingAsOwnerOnly) {
+    std::ofstream(fs::path(storagePath_) / "chip_tool_config.ini") << "fabric";
+    fs::permissions(configPath_, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+    const fs::path destination = dir_ / "copy";
+    fs::create_directories(destination);
+
+    ASSERT_EQ(controller->copyRegistrationTo(destination), CopyOutcome::Copied);
+
+    std::ifstream storageFile(destination / "chip-tool" / "chip_tool_config.ini");
+    std::string storageText;
+    std::getline(storageFile, storageText);
+    EXPECT_EQ(storageText, "fabric");
+    std::ifstream mappingFile(destination / "registered_devices.txt");
+    std::stringstream mappingText;
+    mappingText << mappingFile.rdbuf();
+    EXPECT_EQ(mappingText.str(), readConfig());
+    const auto ownerFile = fs::perms::owner_read | fs::perms::owner_write;
+    EXPECT_EQ(fs::status(destination / "chip-tool").permissions(), fs::perms::owner_all);
+    EXPECT_EQ(fs::status(destination / "chip-tool" / "chip_tool_config.ini").permissions(), ownerFile);
+    EXPECT_EQ(fs::status(destination / "registered_devices.txt").permissions(), ownerFile);
+}
+
+// chip-tool이 저장소를 쓰는 동안에는 기다리지도 복사하지도 않는다
+TEST_F(MatterControllerTest, CopyRegistrationIsBusyWhileChipToolRuns) {
+    DeadlockWatchdog watchdog(std::chrono::seconds(30));
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    runner.respond = [released](const std::vector<std::string>&) {
+        released.wait();
+        return FakeChipToolOutput::ok("Data = true");
+    };
+    auto reading = std::async(std::launch::async, [&] { return controller->readDeviceState("SN-1", true); });
+    while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
+
+    const fs::path destination = dir_ / "copy";
+    fs::create_directories(destination);
+    EXPECT_EQ(controller->copyRegistrationTo(destination), CopyOutcome::Busy);
+    EXPECT_TRUE(fs::is_empty(destination));
+
+    release.set_value();
+    EXPECT_EQ(reading.get(), "ON");
+    EXPECT_EQ(controller->copyRegistrationTo(destination), CopyOutcome::Copied);
+}
+
 // 14b-6 R9: 짧은 명령끼리는 상한(생성자 주입, 여기서는 100ms)까지만 기다리고 busy로 건너뛴다
 TEST_F(MatterControllerTest, ShortCommandGivesUpAfterInjectedWaitLimitBehindAnotherShortCommand) {
     DeadlockWatchdog watchdog(std::chrono::seconds(30));
-    MatterController quick(runner, fakePinParser, kChipTool, configPath_, storagePath_, std::chrono::milliseconds(100));
+    MatterController quick(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_, std::chrono::milliseconds(100));
     ASSERT_TRUE(quick.Initialize());
     runner.respond = [](const std::vector<std::string>& sub) {
         std::this_thread::sleep_for(600ms);

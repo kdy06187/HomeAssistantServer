@@ -43,6 +43,9 @@ add_library(hac_core OBJECT
     src/EnergyAggregation.cpp
     src/PCDriver.cpp
     src/PeriodicTasks.cpp
+    src/BackupService.cpp
+    src/Schedule.cpp
+    src/ScheduleService.cpp
     src/TcpConnection.cpp
     src/TcpServer.cpp
     src/MacResolver.cpp

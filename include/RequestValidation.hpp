@@ -7,6 +7,7 @@
 #include "DeviceCommand.hpp"
 #include "DriverType.hpp"
 #include "Result.hpp"
+#include "Schedule.hpp"
 #include "../src/httplib.h"
 #include "../src/json.hpp"
 
@@ -81,5 +82,9 @@ namespace RequestValidation {
     bool isValidTcpPayload(const std::string& payload);
 
     Result<CommissionInput> parseCommission(const nlohmann::json& body);
+    // 다섯 필드가 모두 필요하다. 요일은 하나 이상, 중복 불가
+    Result<ScheduleInput> parseSchedule(const nlohmann::json& body);
+    // 1 이상의 정수. 아니면 nullopt
+    std::optional<int64_t> parseScheduleId(const std::string& text);
     Result<HistoryQuery> parseHistoryQuery(const httplib::Params& params);
 }

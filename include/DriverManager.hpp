@@ -40,15 +40,16 @@ public:
     }
 
     // 3. 기기에 부착된 드라이버들을 순회하며 제어 명령 실행을 지시
-    DriverResult executeDriversForDevice(const Device& device, const DeviceCommand& command) {
+    DriverResult executeDriversForDevice(const Device& device, const DeviceCommand& command, bool force) {
         DriverResult finalResult = { true, 0 };
 
         for (const auto& driver : device.attached_drivers) {
             if (driver) {
-                DriverResult res = driver->handleCommand(device, command);
+                DriverResult res = driver->handleCommand(device, command, force);
                 
-                // 하나라도 하드웨어 제어를 막는다면 최종 결과도 false
+                // 하나라도 하드웨어 제어를 막는다면 최종 결과도 false. 이유는 처음 막은 드라이버의 것
                 if (!res.proceed_hardware) {
+                    if (finalResult.proceed_hardware) finalResult.blockReason = res.blockReason;
                     finalResult.proceed_hardware = false;
                 }
                 // 가장 긴 대기 시간을 적용

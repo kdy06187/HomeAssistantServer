@@ -1,4 +1,7 @@
 #pragma once
+#include "Clock.hpp"
+#include "CopyOutcome.hpp"
+#include <filesystem>
 #include "ProtocolDriver.hpp"
 #include "ChipToolRunner.hpp"
 #include <optional>
@@ -20,12 +23,17 @@ public:
     // storageDirectory: chip-tool 저장소(fabric 키·KVS). 기본값 /tmp는 tmpfs라 재부팅하면 페어링이 사라지므로
     // 영구 폴더를 모든 chip-tool 실행에 --storage-directory로 넘긴다. Initialize가 0700으로 만든다
     // chipToolWaitLimit: 짧은 명령이 차례를 기다리는 상한(시험에서만 짧게 준다)
-    MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin,
+    // clock: 오프라인 기기를 다시 확인할 때를 잰다. 이 객체보다 오래 살아야 한다
+    MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin, const Clock& clock,
                      std::string chipToolPath = "../third_party/connectedhomeip/out/host/chip-tool",
                      std::string configFilePath = "../config/registered_devices.txt",
                      std::string storageDirectory = "../config/chip-tool",
                      std::chrono::milliseconds chipToolWaitLimit = kChipToolWaitLimit);
     ~MatterController();
+
+    // 백업용: chip-tool 저장소와 등록 파일을 destination(이미 있는 폴더)에 복사한다(폴더 0700, 파일 0600).
+    // chip-tool이 돌고 있으면 기다리지 않고 Busy. fabric 키가 들어 있으므로 destination은 소유자 전용이어야 한다
+    CopyOutcome copyRegistrationTo(const std::filesystem::path& destination);
 
     static constexpr ProtocolCapabilities kCapabilities{false, true, false, {}, {}};
     ProtocolCapabilities capabilities() const override { return kCapabilities; }
@@ -35,6 +43,8 @@ public:
     static constexpr std::chrono::milliseconds kCommandTimeout{5000};     // 제어·상태·전력
     static constexpr std::chrono::milliseconds kSlowCommandTimeout{10000}; // 시리얼 읽기·unpair
     static constexpr std::chrono::milliseconds kPairingTimeout{180000};   // BLE+Wi-Fi 페어링
+    // 오프라인 기기의 자동 재확인 간격. 꺼진 기기 하나가 chip-tool을 5분에 최대 kCommandTimeout만큼만 차지한다
+    static constexpr std::chrono::minutes kOfflineRetryInterval{5};
     // chip-tool은 한 번에 하나만 돈다. 짧은 명령(제어·상태·전력)은 차례를 이만큼만 기다리고 건너뛴다
     static constexpr std::chrono::milliseconds kChipToolWaitLimit{10000};
     // 이보다 짧은 비밀값은 가리지 않는다(SSID) 또는 실패 출력을 남기지 않는다(비밀번호·코드·PIN)
@@ -158,8 +168,10 @@ private:
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> mOfflineNodes;
 
     void setPairing(uint64_t nodeId, bool pairing);
-    bool isOffline(const std::string& nodeIdText);
-    void markOffline(const std::string& nodeIdText);
+    // 자동 조회를 건너뛸지: 마지막 실패 뒤 kOfflineRetryInterval이 안 지났으면 true.
+    // 지나면 한 번 다시 시도하고, 또 실패하면 실패 시각이 새로 적혀 다시 기다린다
+    bool shouldSkipAutomaticRead(const std::string& nodeIdText);
+    bool markOffline(const std::string& nodeIdText);  // 새로 오프라인이 됐으면 true
     bool clearOffline(const std::string& nodeIdText); // 명부에 있었으면 true
 
     // 두 락은 동시에 잡지 않는다. chip-tool 실행은 항상 락 밖에서 한다
@@ -171,4 +183,5 @@ private:
     // UntilFree 명령(페어링·시리얼, 최대 180초)이 돌고 있으면 true. Bounded 명령은 이때 기다리지 않고 바로 busy
     std::atomic<bool> exclusiveRunning_{false};
     const std::chrono::milliseconds chipToolWaitLimit_;
+    const Clock& clock_;
 };

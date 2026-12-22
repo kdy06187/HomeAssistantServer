@@ -23,6 +23,9 @@ namespace {
             size_t position = line.find(key);
             if (position == std::string::npos) continue;
             std::string value = line.substr(position + key.size());
+            // chip-tool은 줄 끝에 색상 초기화 코드(ESC[0m)를 붙인다
+            const size_t escapePosition = value.find('\033');
+            if (escapePosition != std::string::npos) value.erase(escapePosition);
             value.erase(0, value.find_first_not_of(" \t"));
             value.erase(value.find_last_not_of(" \n\r\t") + 1);
             return value;

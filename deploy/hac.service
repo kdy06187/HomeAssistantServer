@@ -1,0 +1,20 @@
+# 설치 위치: /etc/systemd/system/hac.service (절차: docs/06_배포.md 8절)
+[Unit]
+Description=Home Assistant Core
+Wants=network-online.target
+After=network-online.target bluetooth.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=kdy
+WorkingDirectory=/home/kdy/Agent/projects/home-assistant-core/build
+ExecStart=/bin/bash -c 'source /home/kdy/hac-env && exec ./HomeAssistantCore'
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+LogNamespace=hac
+
+[Install]
+WantedBy=multi-user.target

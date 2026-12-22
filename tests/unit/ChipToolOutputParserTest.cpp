@@ -50,6 +50,7 @@ TEST(ValueExtractTest, ActivePowerAndEnergy) {
     EXPECT_EQ(*extractActivePowerText(output), "1500");
     EXPECT_EQ(*extractEnergyText("a\n Energy: 42\t\nb"), "42");
     EXPECT_EQ(extractActivePowerText("nothing"), std::nullopt);
+    EXPECT_EQ(*extractActivePowerText("ActivePower: 1782\x1b[0m\n"), "1782"); // 색상 코드는 값이 아니다
     EXPECT_EQ(*extractEnergyText("Energy:   \n"), ""); // 키만 있고 값이 비면 빈 문자열
 }
 

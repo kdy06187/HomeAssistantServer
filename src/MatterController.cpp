@@ -20,7 +20,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-MatterController::MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin,
+MatterController::MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin, const Clock& clock,
                                    std::string chipToolPath, std::string configFilePath,
                                    std::string storageDirectory, std::chrono::milliseconds chipToolWaitLimit)
     : mChipToolPath(std::move(chipToolPath)),
@@ -28,7 +28,8 @@ MatterController::MatterController(ChipToolRunner& runner, SetupPinParser parseS
       mParseSetupPin(std::move(parseSetupPin)),
       mConfigFilePath(std::move(configFilePath)),
       mStorageDirectory(std::move(storageDirectory)),
-      chipToolWaitLimit_(chipToolWaitLimit) {
+      chipToolWaitLimit_(chipToolWaitLimit),
+      clock_(clock) {
 }
 
 MatterController::~MatterController() {
@@ -81,6 +82,38 @@ bool MatterController::Initialize(){
 // 종료
 void MatterController::shutdown(){
     std::cout << "[MatterController] 종료" << std::endl;
+}
+
+CopyOutcome MatterController::copyRegistrationTo(const std::filesystem::path& destination) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path storageCopy = destination / "chip-tool";
+    {
+        // chip-tool은 저장소 파일을 임시 파일로 바꿔 끼운다. 도는 중에 복사하면 파일끼리 시점이 어긋난다
+        std::unique_lock<std::timed_mutex> turn(chipToolMutex_, std::try_to_lock);
+        if (!turn.owns_lock()) return CopyOutcome::Busy;
+        fs::copy(mStorageDirectory, storageCopy, fs::copy_options::recursive, ec);
+    }
+    if (ec) {
+        std::cerr << "[MatterController] chip-tool 저장소 백업 실패: " << ec.message() << std::endl;
+        return CopyOutcome::Failed;
+    }
+    const fs::path configCopy = destination / "registered_devices.txt";
+    {
+        std::lock_guard<std::mutex> fileLock(fileMutex_);
+        // 기기를 한 번도 등록하지 않았으면 파일이 없는 것이 정상이다
+        if (fs::exists(mConfigFilePath, ec)) fs::copy_file(mConfigFilePath, configCopy, ec);
+    }
+    if (!ec) fs::permissions(storageCopy, fs::perms::owner_all, ec);
+    for (fs::recursive_directory_iterator it(destination, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) fs::permissions(it->path(), fs::perms::owner_read | fs::perms::owner_write, ec);
+        if (ec) break;
+    }
+    if (ec) {
+        std::cerr << "[MatterController] 등록 정보 백업 실패: " << ec.message() << std::endl;
+        return CopyOutcome::Failed;
+    }
+    return CopyOutcome::Copied;
 }
 
 MatterController::ChipToolOutcome MatterController::runChipTool(const std::vector<std::string>& subcommand,
@@ -189,15 +222,18 @@ std::string MatterController::runChipToolCommand(const std::vector<std::string>&
     if (result.cancelled) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
     const std::string& output = result.output;
     if (!result.ok || output.empty() || !ChipToolOutputParser::hasCommandSuccessMarker(output)) {
-        std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: "
-                  << (result.ok ? "성공 표지 없음" : "실행 실패·시간 초과·비정상 종료") << std::endl;
-        markOffline(deviceId); // 오프라인 명부에 추가
+        // 재시도마다 같은 줄이 쌓이지 않게 처음 끊겼을 때만 남긴다
+        if (markOffline(deviceId)) {
+            std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: "
+                      << (result.ok ? "성공 표지 없음" : "실행 실패·시간 초과·비정상 종료") << std::endl;
+        }
         return "OFFLINE";
     }
     auto errorKeyword = ChipToolOutputParser::findCommandErrorKeyword(output);
     if (errorKeyword) {
-        std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: " << *errorKeyword << std::endl;
-        markOffline(deviceId); // 오프라인 명부에 추가
+        if (markOffline(deviceId)) {
+            std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: " << *errorKeyword << std::endl;
+        }
         // 안드로이드가 쉽게 식별할 수 있도록 OFFLINE을 반환합니다.
         return "OFFLINE";
     }
@@ -507,13 +543,7 @@ std::string MatterController::readDeviceState(const std::string& rawDeviceId, bo
         return "UNKNOWN";  // 상태를 모름(계약 상태 값은 ON·OFF·OFFLINE·UNKNOWN뿐)
     }
 
-    // 자동 헬스체크인데 기기가 오프라인 명부에 있다면 쉘 명령 실행 스킵
-    if (!isManualRequest && isOffline(std::to_string(nodeId))) {
-        std::cout << "[MatterController] 기기(" << nodeId << ") 오프라인 상태. 헬스체크 스킵." << std::endl;
-        return "OFFLINE";
-    }
-
-    std::cout << "[MatterController] 기기 상태 읽기 요청 : NodeId = " << nodeId << std::endl;
+    if (!isManualRequest && shouldSkipAutomaticRead(std::to_string(nodeId))) return "OFFLINE";
 
     try{
         std::string output = this->runChipToolCommand({"onoff", "read", "on-off", std::to_string(nodeId), "1"}, std::to_string(nodeId));
@@ -554,10 +584,8 @@ std::string MatterController::readActivePowerText(uint64_t nodeId, bool isManual
     // 기기가 현재 페어링 중이면 스킵
     if (isPairing(nodeId)) return "PAIRING";
 
-    // 오프라인 기기의 자동 조회 스킵
-    if (!isManualRequest && isOffline(std::to_string(nodeId))) return "OFFLINE";
+    if (!isManualRequest && shouldSkipAutomaticRead(std::to_string(nodeId))) return "OFFLINE";
 
-    std::cout << "[MatterController] 기기 전력량(실시간) 조회 요청 : NodeId = " << nodeId << std::endl;
     std::string output = this->runChipToolCommand(
         {"electricalpowermeasurement", "read", "active-power", std::to_string(nodeId), "1"}, std::to_string(nodeId));
 
@@ -566,21 +594,15 @@ std::string MatterController::readActivePowerText(uint64_t nodeId, bool isManual
 
     if (output.empty()) return "UNKNOWN";
 
-    std::string result = ChipToolOutputParser::extractActivePowerText(output).value_or("UNKNOWN");
-
-    if (result != "UNKNOWN") {
-        std::cout << "[MatterController] 실시간 전력 : " << result << " mW" << std::endl;
-    }
-    return result;
+    return ChipToolOutputParser::extractActivePowerText(output).value_or("UNKNOWN");
 }
 std::string MatterController::readCumulativeEnergyText(uint64_t nodeIdValue, bool isManualRequest){
     std::string nodeId = std::to_string(nodeIdValue);
 
     // getPowerUsage와 같은 건너뛰기 규칙
     if (isPairing(nodeIdValue)) return "PAIRING";
-    if (!isManualRequest && isOffline(nodeId)) return "OFFLINE";
+    if (!isManualRequest && shouldSkipAutomaticRead(nodeId)) return "OFFLINE";
 
-    std::cout << "[MatterController] 기기 전력량(누적) 조회 요청 : NodeId = " << nodeId << std::endl;
     // 러너가 stderr도 함께 읽으므로(셸의 2>&1과 같음) 오류가 stderr로만 나와도 판정에 쓰인다
     std::string output = this->runChipToolCommand(
         {"electricalenergymeasurement", "read", "cumulative-energy-imported", nodeId, "1"}, nodeId);
@@ -590,11 +612,7 @@ std::string MatterController::readCumulativeEnergyText(uint64_t nodeIdValue, boo
 
     if (output.empty()) return "UNKNOWN";
 
-    std::string result = ChipToolOutputParser::extractEnergyText(output).value_or("UNKNOWN");
-    if (result != "UNKNOWN") {
-        std::cout << "[MatterController] 누적 전력 : " << result << " mWh" << std::endl;
-    }
-    return result;
+    return ChipToolOutputParser::extractEnergyText(output).value_or("UNKNOWN");
 }
 std::uint64_t MatterController::getNodeId(const std::string& serialNumber) {
     std::lock_guard<std::mutex> stateLock(stateMutex_);
@@ -615,13 +633,16 @@ void MatterController::setPairing(uint64_t nodeId, bool pairing) {
     if (pairing) mPairingNodes.insert(nodeId);
     else mPairingNodes.erase(nodeId);
 }
-bool MatterController::isOffline(const std::string& nodeIdText) {
+bool MatterController::shouldSkipAutomaticRead(const std::string& nodeIdText) {
+    const auto now = clock_.steadyNow();
     std::lock_guard<std::mutex> stateLock(stateMutex_);
-    return mOfflineNodes.count(nodeIdText) > 0;
+    const auto it = mOfflineNodes.find(nodeIdText);
+    return it != mOfflineNodes.end() && now - it->second < kOfflineRetryInterval;
 }
-void MatterController::markOffline(const std::string& nodeIdText) {
+bool MatterController::markOffline(const std::string& nodeIdText) {
+    const auto now = clock_.steadyNow();
     std::lock_guard<std::mutex> stateLock(stateMutex_);
-    mOfflineNodes[nodeIdText] = std::chrono::steady_clock::now();
+    return mOfflineNodes.insert_or_assign(nodeIdText, now).second;
 }
 bool MatterController::clearOffline(const std::string& nodeIdText) {
     std::lock_guard<std::mutex> stateLock(stateMutex_);

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REQ-25 해설 — 믿을 수 있는 자동 백업</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--sub:#5b6477;--ac:#2f6fed;--code:#0f1523;--codefg:#e6edf7;--bd:#dde1e8;--ok:#2f9e5b;--bad:#d04040;--warn:#c27b12}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--card:#181d28;--fg:#e6e9ef;--sub:#9aa4b8;--ac:#6b9cff;--code:#0a0d14;--bd:#2a3142}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,"Noto Sans KR",sans-serif}
+main{max-width:940px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.8rem;margin:.4em 0 .1em}
+h2{font-size:1.25rem;margin:0 0 .6em;color:var(--ac)}
+h3{font-size:1.02rem;margin:1.1em 0 .3em}
+.lead{color:var(--sub);margin-bottom:20px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px 20px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:rgba(127,127,127,.12)}
+pre{background:var(--code);color:var(--codefg);padding:12px 14px;border-radius:8px;overflow-x:auto;font-size:.85rem;line-height:1.5}
+pre.before{border-left:4px solid var(--bad)}
+pre.after{border-left:4px solid var(--ok)}
+code{font-family:ui-monospace,Consolas,monospace}
+p code,li code,td code{background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px;font-size:.88em}
+details{border:1px solid var(--bd);border-radius:8px;padding:6px 12px;margin:8px 0}
+summary{cursor:pointer;font-weight:600}
+.q{border-left:4px solid var(--ac);padding:2px 12px;margin:10px 0}
+.warn{border-left:4px solid var(--warn);background:rgba(194,123,18,.1);padding:6px 12px;border-radius:6px;margin:10px 0}
+.wwb{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:8px 0}
+.wwb div{border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:.93rem}
+svg{width:100%;height:auto;max-width:880px}
+svg text{fill:var(--fg);font-size:13px}
+svg .b{fill:var(--card);stroke:var(--ac);stroke-width:1.5}
+svg .g{fill:rgba(47,158,91,.14);stroke:var(--ok);stroke-width:1.5}
+svg .r{fill:rgba(208,64,64,.14);stroke:var(--bad);stroke-width:1.5}
+svg .y{fill:rgba(194,123,18,.14);stroke:var(--warn);stroke-width:1.5}
+svg .l{stroke:var(--sub);stroke-width:1.5;fill:none}
+svg .ld{stroke:var(--sub);stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+svg .arrow{color:var(--sub)}
+.chg{display:inline-block;border-left:3px solid var(--warn);background:rgba(194,123,18,.12);padding:0 8px;border-radius:4px;font-size:.88em}
+</style>
+</head>
+<body>
+<main>
+<h1>REQ-25 해설 — 믿을 수 있는 자동 백업</h1>
+<p class="lead">"파일을 복사했다"와 "복원할 수 있다"는 다르다. 설계: <code>docs/22_변경목록-운영안정-예약.md</code> 3.5절, 복원: <code>docs/06_배포.md</code> 9절.</p>
+
+<section>
+<h2>1. 한눈에 보기</h2>
+<ul>
+<li><b>왜</b>: 백업이 배포 때 손으로 만든 것뿐이었다. <code>config/chip-tool</code>을 잃으면 플러그를 초기화하고 다시 등록해야 한다.</li>
+<li><b>무엇을</b>: 하루 한 번 DB·chip-tool 저장소·등록 파일을 한 폴더에 저장하고 14개를 남긴다.</li>
+<li><b>핵심</b>: 만들다 만 백업이 완성본처럼 보이지 않게 한다.</li>
+</ul>
+<table>
+<tr><th>파일</th><th>역할</th><th>변경 요약</th></tr>
+<tr><td><code>BackupService</code></td><td>새 클래스</td><td>언제 할지 판단, 임시 폴더 → 이름 확정, 오래된 것 정리</td></tr>
+<tr><td><code>DatabaseManager::snapshotTo</code></td><td>DB 복사</td><td>기존 이전용 백업 코드를 공통 함수로 분리해 재사용</td></tr>
+<tr><td><code>MatterController::copyRegistrationTo</code></td><td>등록 정보 복사</td><td>chip-tool이 도는 중이면 <code>Busy</code></td></tr>
+<tr><td><code>PeriodicTasks</code>·<code>main</code></td><td>호출·조립</td><td>60초마다 "할 때가 됐나"를 묻는다</td></tr>
+</table>
+</section>
+
+<section>
+<h2>2. 흐름 그림</h2>
+<svg viewBox="0 0 880 200" role="img" aria-label="백업 흐름">
+<defs><marker id="a25" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#8a93a6"/></marker></defs>
+<rect class="b" x="5" y="30" width="130" height="50" rx="8"/><text x="70" y="51" text-anchor="middle">매분 확인</text><text x="70" y="68" text-anchor="middle">24시간 지났나?</text>
+<rect class="y" x="175" y="30" width="150" height="50" rx="8"/><text x="250" y="51" text-anchor="middle">.tmp-시각 폴더</text><text x="250" y="68" text-anchor="middle">0700으로 생성</text>
+<rect class="b" x="365" y="30" width="150" height="50" rx="8"/><text x="440" y="51" text-anchor="middle">등록 정보 → DB</text><text x="440" y="68" text-anchor="middle">무결성 검사</text>
+<rect class="b" x="555" y="30" width="130" height="50" rx="8"/><text x="620" y="51" text-anchor="middle">syncfs</text><text x="620" y="68" text-anchor="middle">디스크에 기록</text>
+<rect class="g" x="725" y="30" width="145" height="50" rx="8"/><text x="797" y="51" text-anchor="middle">rename</text><text x="797" y="68" text-anchor="middle">완성된 이름</text>
+<rect class="r" x="365" y="135" width="320" height="45" rx="8"/><text x="525" y="162" text-anchor="middle">Busy·실패·예외 → 임시 폴더 삭제</text>
+<path class="l" d="M135,55 H170" marker-end="url(#a25)"/><path class="l" d="M325,55 H360" marker-end="url(#a25)"/><path class="l" d="M515,55 H550" marker-end="url(#a25)"/><path class="l" d="M685,55 H720" marker-end="url(#a25)"/>
+<path class="ld" d="M440,80 V130" marker-end="url(#a25)"/><path class="ld" d="M620,80 V130" marker-end="url(#a25)"/>
+</svg>
+</section>
+
+<section>
+<h2>3. 코드 해설</h2>
+<h3>3.1 다 만든 뒤에 이름을 준다</h3>
+<pre class="after"><code>TemporaryDirectory temporary(root_ / (kTemporaryPrefix + name));
+…복사·검사·디스크 기록…
+fs::rename(temporary.path, root_ / name, ec);
+temporary.release();</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>끝까지 성공했을 때만 정식 이름이 생긴다.</div>
+<div><b>왜 이렇게 했나</b><br>같은 디스크 안의 이름 변경은 한 번에 끝난다. 중간 상태가 보이지 않는다.</div>
+<div><b>빼면</b><br>복사 도중 정전되면 반쪽짜리 백업을 정상으로 믿고 복원한다.</div>
+</div>
+<h3>3.2 켜진 시간이 아니라 마지막 백업 시각을 본다</h3>
+<pre class="before"><code>if (tickCount % 1440 == 0) backup();   // 24시간 연속으로 켜져 있어야 실행</code></pre>
+<pre class="after"><code>if (latest &amp;&amp; clock_.utcNow() - *latest &lt; kInterval) return Outcome::NotDue;</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>폴더 이름에서 마지막 시각을 읽어 판단한다.</div>
+<div><b>왜 이렇게 했나</b><br>상태를 따로 저장하지 않아도 재시작 뒤에 이어진다.</div>
+<div><b>빼면</b><br>매일 PC를 끄는 환경에서는 백업이 한 번도 안 된다.</div>
+</div>
+<h3>3.3 바쁘면 기다리지 않는다</h3>
+<pre class="after"><code>std::unique_lock&lt;std::timed_mutex&gt; turn(chipToolMutex_, std::try_to_lock);
+if (!turn.owns_lock()) return CopyOutcome::Busy;</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>chip-tool이 저장소를 쓰는 중이면 바로 물러난다.</div>
+<div><b>왜 이렇게 했나</b><br>페어링은 최대 180초라 기다리면 기기 점검까지 멈춘다. 백업은 1분 뒤에 해도 된다.</div>
+<div><b>빼면</b><br>파일마다 시점이 달라 복원했을 때 등록이 깨질 수 있다.</div>
+</div>
+</section>
+
+<section>
+<h2>4. 용어 풀이</h2>
+<ul>
+<li><b>원자적(atomic)</b>: 전부 되거나 전혀 안 되거나 둘 중 하나인 것.</li>
+<li><b>RAII</b>: 객체가 사라질 때 뒷정리를 자동으로 하는 C++ 방식. <code>TemporaryDirectory</code>가 예외에도 폴더를 지운다.</li>
+<li><b>VACUUM INTO</b>: SQLite가 사용 중인 DB를 일관된 새 파일로 복사하는 명령.</li>
+<li><b>syncfs</b>: 메모리에 머문 파일 내용을 디스크까지 내리는 호출.</li>
+</ul>
+</section>
+
+<section>
+<h2>5. 이해도 질문</h2>
+<div class="q">Q1. API 토큰을 백업에서 뺀 이유는? chip-tool 키는 왜 넣어야 할까?</div>
+<div class="q">Q2. <code>Busy</code>는 다음 분에, <code>Failed</code>는 1시간 뒤에 다시 시도한다. 왜 다르게 했을까?</div>
+<div class="q">Q3. 이 백업이 막아 주지 못하는 사고는 무엇일까?</div>
+</section>
+
+<section>
+<h2>6. 응용 실습 — 주간 백업 고르기</h2>
+<p><b>목표</b>: 백업 이름 목록에서 최근 7개와, 그보다 오래된 것 중 7개마다 하나를 남길 이름으로 고르는 순수 함수를 만든다. <b>고칠 파일</b>: 새 브랜치나 <code>learning/exercise-backup/</code> 사본에서 한다. <b>완료 기준</b>: 오래된 순으로 정렬된 21개를 넣으면 9개를 돌려준다.</p>
+<details><summary>힌트</summary><p>뒤에서부터 번호를 매긴다. 0~6번은 모두, 7번부터는 7의 배수만 남긴다.</p></details>
+<details><summary>정답</summary><pre><code>std::vector&lt;std::string&gt; namesToKeep(const std::vector&lt;std::string&gt;&amp; sorted) {
+    std::vector&lt;std::string&gt; kept;
+    for (std::size_t age = 0; age &lt; sorted.size(); ++age) {
+        if (age &lt; 7 || age % 7 == 0) kept.push_back(sorted[sorted.size() - 1 - age]);
+    }
+    return kept;   // 21개면 7개 + 7번·14번 = 9개
+}</code></pre></details>
+</section>
+</main>
+</body>
+</html>

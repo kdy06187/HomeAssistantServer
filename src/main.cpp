@@ -15,7 +15,9 @@
 #include "PCDriver.hpp"
 #include "TcpMessageSender.hpp"
 #include "ApiAuth.hpp"
+#include "BackupService.hpp"
 #include "PeriodicTasks.hpp"
+#include "ScheduleService.hpp"
 #include "Clock.hpp"
 #include "DelayedCommandScheduler.hpp"
 #include <csignal>
@@ -98,20 +100,24 @@ int main() {
     }
     std::cout << "✅ 데이터베이스 로드 완료!" << std::endl;
     // 1. 조립. 선언의 역순으로 소멸하므로 "쓰는 쪽"을 나중에 선언한다:
-    //    httpServer → commissioning(취소·join) → periodicTasks → 스케줄러 가드 → TCP 정지 가드 → manager → scheduler → 드라이버·러너 → clock → database 순으로 소멸
+    //    httpServer → commissioning(취소·join) → schedules → periodicTasks → 스케줄러 가드 → TCP 정지 가드 → manager → scheduler → 드라이버·러너 → clock → database 순으로 소멸
     DriverManager deviceDrivers;
     SystemClock clock;
     ProcNetArpResolver macResolver;  // 접속 IP → MAC(기기 ID)
     TCPDriver tcpDriver(macResolver, *pcAgentId.value);
     ProcessChipToolRunner chipToolRunner;  // chip-tool을 셸 없이 실행한다
-    MatterController matterController(chipToolRunner, parseSetupPin);
+    MatterController matterController(chipToolRunner, parseSetupPin, clock);
     DelayedCommandScheduler scheduler(clock);
     DeviceManager manager(database, deviceDrivers, scheduler, clock);
     // 예외·조기 return으로 나가도 만기 작업이 해제된 드라이버를 쓰기 전에 스케줄러 스레드를 멈춘다
     // 소멸은 선언의 역순: 스케줄러 가드가 먼저(지연 명령 정지) → TCP 가드(수락 정지). 정상 종료 순서와 같다
     TcpServerStopGuard tcpServerStopGuard(tcpDriver);
     SchedulerStopGuard schedulerStopGuard(scheduler);
-    PeriodicTasks periodicTasks(manager);
+    BackupService backup(database, [&matterController](const std::filesystem::path& destination) {
+        return matterController.copyRegistrationTo(destination);
+    }, clock, "../backup");
+    PeriodicTasks periodicTasks(manager, &backup);
+    ScheduleService schedules(database, manager, clock);
 
     // 접속한 TCP 기기의 IP를 목록(E1)·DB에 반영한다. 수락 스레드가 맵 락 없이 부른다
     tcpDriver.setConnectionListener([&manager](const TcpConnectionInfo& info) {
@@ -145,7 +151,7 @@ int main() {
     // 커미셔닝 작업 스레드가 드라이버·manager를 쓰므로 그 뒤에, 이 서비스를 쓰는 httpServer보다 앞에 선언한다.
     // 소멸자가 stop(취소 + join)을 부르므로 조기 return·예외에도 작업 스레드가 남지 않는다
     CommissioningService commissioning(manager, protocolDrivers, clock);
-    HTTPServer httpServer(manager, commissioning, *apiToken, 8000, *httpBindAddress.value);
+    HTTPServer httpServer(manager, commissioning, *apiToken, 8000, *httpBindAddress.value, &schedules);
     // start()가 바인딩까지 마치므로 실패하면 바로 알 수 있다. 수락 스레드가 listen에 들어갈 때까지 한 번 더 확인한다
     if (!httpServer.start() || !httpServer.waitUntilReady(std::chrono::seconds(5))) {
         std::cerr << "❌ HTTP 포트 8000을 열 수 없습니다(원인은 위 [HTTPServer] 로그). 서버를 종료합니다." << std::endl;
@@ -154,6 +160,7 @@ int main() {
     // 시작이 모두 성공한 뒤에 만기 작업·주기 점검 스레드를 켠다
     scheduler.start();
     periodicTasks.start();
+    schedules.start();
     commissioning.start();
 
     //  관리 대상 기기 임시 등록
@@ -177,6 +184,7 @@ int main() {
     manager.beginShutdown();
     commissioning.requestCancel();  // TCP 접속 대기·BLE 스캔이 1초 안에 멈추도록 HTTP 정지보다 먼저 알린다
     chipToolRunner.cancelAll();
+    schedules.stop();  // 지연 명령을 취소한 뒤 예약이 새 지연 명령을 만들지 않게 먼저 멈춘다
     scheduler.stopAndCancelAll();
     periodicTasks.stop();
     httpServer.stop();

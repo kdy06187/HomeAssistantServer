@@ -31,7 +31,7 @@ public:
     std::string readDeviceState(const std::string& deviceId, bool isManualRequest) override;
     // IMessageSender 구현(TcpMessageSender에 위임)
     Status sendTo(const std::string& deviceId, const std::string& jsonLine) override;
-    void sendToPcAgent(const std::string& jsonLine) override;
+    Status sendToPcAgent(const std::string& jsonLine) override;
     // TCP 서버 시작 및 종료 메서드
     bool startServer(int port, const std::string& bindAddress = "0.0.0.0");  // 포트를 열지 못하면 false
     // 기기 연결 알림. startServer 전에 한 번만 설정한다

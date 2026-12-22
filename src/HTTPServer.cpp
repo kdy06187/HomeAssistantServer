@@ -7,6 +7,7 @@
 #include "ErrorMapping.hpp"
 #include "UtcTime.hpp"
 #include "RequestValidation.hpp"
+#include "ScheduleService.hpp"
 #include "json.hpp"
 #include <arpa/inet.h>
 #include <atomic>
@@ -157,6 +158,18 @@ namespace {
         return parsed;
     }
 
+    json scheduleJson(const Schedule& schedule) {
+        const auto textOrNull = [](const std::string& text) { return text.empty() ? json(nullptr) : json(text); };
+        return json{{"scheduleId", schedule.scheduleId},
+                    {"deviceId", schedule.input.deviceId},
+                    {"command", schedule.input.turnOn ? "ON" : "OFF"},
+                    {"time", ScheduleRules::formatTime(schedule.input.minuteOfDay)},
+                    {"days", ScheduleRules::dayNames(schedule.input.daysMask)},
+                    {"enabled", schedule.input.enabled},
+                    {"lastRunDate", textOrNull(schedule.lastRunDate)},
+                    {"lastResult", textOrNull(schedule.lastResult)}};
+    }
+
     // 문자열 필드가 없거나 문자열이 아니면 nullopt
     std::optional<std::string> readStringField(const json& object, const char* key) {
         const auto it = object.find(key);
@@ -183,14 +196,15 @@ struct HTTPServer::RunState {
 };
 
 HTTPServer::HTTPServer(DeviceManager& deviceManager, CommissioningService& commissioning, std::string apiToken, int port,
-                       std::string bindAddress)
+                       std::string bindAddress, ScheduleService* schedules)
     : HTTPServer(deviceManager, commissioning, std::make_shared<BearerTokenAuthenticator>(std::move(apiToken)), port,
-                 std::move(bindAddress), systemClock()) {
+                 std::move(bindAddress), systemClock(), schedules) {
 }
 
 HTTPServer::HTTPServer(DeviceManager& deviceManager, CommissioningService& commissioning,
-                       std::shared_ptr<const Authenticator> authenticator, int port, std::string bindAddress, const Clock& clock)
-    : mDeviceManager(deviceManager), mCommissioning(commissioning), mAuthenticator(requireAuthenticator(std::move(authenticator))), mAuthFailureMonitor(clock),
+                       std::shared_ptr<const Authenticator> authenticator, int port, std::string bindAddress, const Clock& clock,
+                       ScheduleService* schedules)
+    : mDeviceManager(deviceManager), mCommissioning(commissioning), mSchedules(schedules), mAuthenticator(requireAuthenticator(std::move(authenticator))), mAuthFailureMonitor(clock),
       mPort(port), mBindAddress(std::move(bindAddress)) {
 }
 
@@ -300,6 +314,22 @@ void HTTPServer::registerRoutes(httplib::Server& server){
         return handleGetDeviceEnergyHistory(req);
     });
 
+    if (mSchedules) {
+        const std::string schedulePath = R"(/api/schedules/([^/]+))";
+        addRoute(server, HttpMethod::Get, "/api/schedules", [this](const httplib::Request&) {
+            return handleGetSchedules();
+        });
+        addRoute(server, HttpMethod::Post, "/api/schedules", [this](const httplib::Request& req) {
+            return handleCreateSchedule(req.body);
+        });
+        addRoute(server, HttpMethod::Put, schedulePath, [this](const httplib::Request& req) {
+            return handleUpdateSchedule(req);
+        });
+        addRoute(server, HttpMethod::Delete, schedulePath, [this](const httplib::Request& req) {
+            return handleDeleteSchedule(req);
+        });
+    }
+
     // 없는 경로도 토큰이 틀리면 401이어야 하므로, 마지막에 전체 매칭 라우트를 둔다(앞선 라우트가 먼저 매칭된다).
     const auto notFound = [](const httplib::Request&) { return ApiResponse::error(ErrorCode::NotFound); };
     for (HttpMethod method : {HttpMethod::Get, HttpMethod::Post, HttpMethod::Put,
@@ -367,6 +397,8 @@ ApiResponse HTTPServer::handleGetDevices(){
         } else {
             item["ip"] = nullptr;
         }
+        if (device.offlineSince) item["offlineSince"] = UtcTime::toIso8601(UtcTime::toDbText(*device.offlineSince));
+        else item["offlineSince"] = nullptr;
         devices.push_back(std::move(item));
     }
     json response;
@@ -380,14 +412,19 @@ ApiResponse HTTPServer::handleControlDevice(const std::string& requestBody){
     const auto deviceId = body ? readStringField(*body, "deviceId") : std::nullopt;
     const auto command = body ? readStringField(*body, "command") : std::nullopt;
     if (!deviceId || !command || !RequestValidation::isValidBodyDeviceId(*deviceId)) return ApiResponse::error(ErrorCode::InvalidRequest);
+    bool force = false;
+    if (const auto it = body->find("force"); it != body->end()) {
+        if (!it->is_boolean()) return ApiResponse::error(ErrorCode::InvalidRequest);
+        force = it->get<bool>();
+    }
     const auto deviceCommand = RequestValidation::parseControlCommand(*command);
     if (!deviceCommand) {
         std::cerr << "[HTTPServer] 허용되지 않은 명령 거부: " << RequestValidation::sanitizeForLog(*deviceId) << std::endl;
         return ApiResponse::error(ErrorCode::InvalidRequest);
     }
     std::cout << "[HTTPServer] 제어(POST) 요청: 기기 " << RequestValidation::sanitizeForLog(*deviceId)
-              << ", 명령 " << *command << std::endl;
-    const CommandResult result = mDeviceManager.executeCommand(*deviceId, *deviceCommand);
+              << ", 명령 " << *command << (force ? " (강제)" : "") << std::endl;
+    const CommandResult result = mDeviceManager.executeCommand(*deviceId, *deviceCommand, force);
     return controlResponseFor(result, *deviceId, *command);
 }
 
@@ -506,4 +543,45 @@ ApiResponse HTTPServer::handleGetDeviceEnergyHistory(const httplib::Request& req
         response["truncated"] = history.value->truncated;
     }
     return ApiResponse::ok(std::move(response));
+}
+
+ApiResponse HTTPServer::handleGetSchedules() {
+    const auto schedules = mSchedules->list();
+    if (!schedules.ok()) return ApiResponse::error(schedules.error.code);
+    json items = json::array();
+    for (const auto& schedule : *schedules.value) items.push_back(scheduleJson(schedule));
+    return ApiResponse::ok(json{{"schedules", std::move(items)}});
+}
+
+ApiResponse HTTPServer::handleCreateSchedule(const std::string& requestBody) {
+    const auto body = parseJsonObject(requestBody);
+    if (!body) return ApiResponse::error(ErrorCode::InvalidRequest);
+    const auto input = RequestValidation::parseSchedule(*body);
+    if (!input.ok()) return ApiResponse::error(input.error.code);
+    const auto created = mSchedules->create(*input.value);
+    if (!created.ok()) return ApiResponse::error(created.error.code);
+    std::cout << "[HTTPServer] 예약 추가: " << created.value->scheduleId << std::endl;
+    return ApiResponse::ok(scheduleJson(*created.value), 201);
+}
+
+ApiResponse HTTPServer::handleUpdateSchedule(const httplib::Request& request) {
+    const auto scheduleId = RequestValidation::parseScheduleId(request.matches[1]);
+    if (!scheduleId) return ApiResponse::error(ErrorCode::ScheduleNotFound);
+    const auto body = parseJsonObject(request.body);
+    if (!body) return ApiResponse::error(ErrorCode::InvalidRequest);
+    const auto input = RequestValidation::parseSchedule(*body);
+    if (!input.ok()) return ApiResponse::error(input.error.code);
+    const auto updated = mSchedules->update(*scheduleId, *input.value);
+    if (!updated.ok()) return ApiResponse::error(updated.error.code);
+    std::cout << "[HTTPServer] 예약 수정: " << *scheduleId << std::endl;
+    return ApiResponse::ok(scheduleJson(*updated.value));
+}
+
+ApiResponse HTTPServer::handleDeleteSchedule(const httplib::Request& request) {
+    const auto scheduleId = RequestValidation::parseScheduleId(request.matches[1]);
+    if (!scheduleId) return ApiResponse::error(ErrorCode::ScheduleNotFound);
+    const Status removed = mSchedules->remove(*scheduleId);
+    if (!removed.ok()) return ApiResponse::error(removed.error.code);
+    std::cout << "[HTTPServer] 예약 삭제: " << *scheduleId << std::endl;
+    return ApiResponse::ok(json{{"scheduleId", *scheduleId}});
 }

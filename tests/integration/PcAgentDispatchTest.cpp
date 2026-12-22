@@ -87,7 +87,8 @@ TEST_F(PcAgentDispatchTest, ConfiguredAgentAloneReceivesShutdownAndSwitchesAreUn
     ASSERT_TRUE(waitUntilConnectedCount(3));
 
     const auto started = std::chrono::steady_clock::now();
-    sender->sendToPcAgent(kShutdownPayload);
+    const Status delivered = sender->sendToPcAgent(kShutdownPayload);
+    EXPECT_TRUE(delivered.ok());
     EXPECT_LT(std::chrono::steady_clock::now() - started, 500ms) << "응답하는 에이전트에 1초 지연이 없어야 한다";
     std::this_thread::sleep_for(100ms);
 
@@ -105,12 +106,11 @@ TEST_F(PcAgentDispatchTest, MissingAgentConnectionWarnsAndSendsToNobody) {
     ASSERT_TRUE(waitUntilConnectedCount(2));
 
     ::testing::internal::CaptureStderr();
-    sender->sendToPcAgent(kShutdownPayload);
+    EXPECT_EQ(sender->sendToPcAgent(kShutdownPayload).error.code, ErrorCode::DeviceUnreachable);
     const std::string log = ::testing::internal::GetCapturedStderr();
     std::this_thread::sleep_for(100ms);
 
     EXPECT_NE(log.find("PC 에이전트(" + FakeMacResolver::loopbackId(kAgent) + ") 연결 없음"), std::string::npos) << log;
-    EXPECT_NE(log.find("45초 뒤 전원 차단"), std::string::npos);
     EXPECT_TRUE(switchA.lines().empty());
     EXPECT_TRUE(switchB.lines().empty());
 }
@@ -122,7 +122,7 @@ TEST_F(PcAgentDispatchTest, WithoutAgentSettingEveryConnectionReceivesShutdown) 
     RecordingDevice agent(server->boundPort(), kAgent);
     ASSERT_TRUE(waitUntilConnectedCount(3));
 
-    sender->sendToPcAgent(kShutdownPayload);
+    EXPECT_TRUE(sender->sendToPcAgent(kShutdownPayload).ok());
     std::this_thread::sleep_for(100ms);
 
     EXPECT_EQ(agent.lines(), std::vector<std::string>{kShutdownLine});
@@ -142,7 +142,7 @@ TEST_F(PcAgentDispatchTest, SendToUsesSameBytesAndReportsUnreachable) {
     EXPECT_EQ(sender->sendTo(switchA.id(), "{broken").error.code, ErrorCode::InvalidRequest);
 }
 
-// 에이전트가 응답하지 않거나 오류로 답해도 로그만 남기고(호출자는 45초 뒤 차단), 스위치에는 가지 않는다
+// 에이전트가 응답하지 않거나 오류로 답하면 실패를 돌려주고, 스위치에는 가지 않는다
 TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) {
     startServer(FakeMacResolver::loopbackId(kAgent));
     RecordingDevice switchA(server->boundPort(), kSwitchA);
@@ -151,19 +151,20 @@ TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) 
 
     ::testing::internal::CaptureStderr();
     const auto started = std::chrono::steady_clock::now();
-    sender->sendToPcAgent(kShutdownPayload);
+    const Status delivered = sender->sendToPcAgent(kShutdownPayload);
     const auto elapsed = std::chrono::steady_clock::now() - started;
     std::string log = ::testing::internal::GetCapturedStderr();
+    EXPECT_FALSE(delivered.ok());
     EXPECT_GE(elapsed, 900ms);
     EXPECT_LT(elapsed, 1500ms);
-    EXPECT_NE(log.find("종료 메시지 응답 없음 또는 오류 — 45초 뒤 전원 차단"), std::string::npos) << log;
+    EXPECT_NE(log.find("종료 메시지 응답 없음 또는 오류"), std::string::npos) << log;
     EXPECT_EQ(silentAgent.readLine(100ms), kShutdownLine);  // 받기는 했다
     EXPECT_FALSE(silentAgent.waitClosedByServer(200ms));    // 한 번 무응답으로는 닫지 않는다
     EXPECT_TRUE(switchA.lines().empty());
 
     // 두 번째도 무응답이면 그때 닫는다
     ::testing::internal::CaptureStderr();
-    sender->sendToPcAgent(kShutdownPayload);
+    EXPECT_FALSE(sender->sendToPcAgent(kShutdownPayload).ok());
     log = ::testing::internal::GetCapturedStderr();
     EXPECT_NE(log.find("종료 메시지 응답 없음 또는 오류"), std::string::npos) << log;
     EXPECT_EQ(silentAgent.readLine(100ms), kShutdownLine);
@@ -178,7 +179,7 @@ TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) 
         std::this_thread::sleep_for(5ms);
     }
     ::testing::internal::CaptureStderr();
-    sender->sendToPcAgent(kShutdownPayload);
+    EXPECT_FALSE(sender->sendToPcAgent(kShutdownPayload).ok());
     log = ::testing::internal::GetCapturedStderr();
     errorAgent.stopServing();
     // 기기가 준 오류 문구도 외부 입력이라 정제한다: 줄바꿈이 새 로그 줄을 만들지 않는다
@@ -188,8 +189,8 @@ TEST_F(PcAgentDispatchTest, SilentOrErrorAgentIsLoggedAndSwitchesStayUntouched) 
     EXPECT_TRUE(switchA.lines().empty());
 }
 
-// 에이전트가 방금 끊겼으면(FIN) 1초 응답을 기다리지 않고 "연결 끊김" + 차단 예고, 보내지 않는다
-TEST_F(PcAgentDispatchTest, JustDisconnectedAgentIsReportedImmediatelyWithShutdownWarning) {
+// 에이전트가 방금 끊겼으면(FIN) 1초 응답을 기다리지 않고 "연결 끊김" 실패를 돌려주고, 보내지 않는다
+TEST_F(PcAgentDispatchTest, JustDisconnectedAgentIsReportedImmediately) {
     startServer(FakeMacResolver::loopbackId(kAgent));
     RecordingDevice switchA(server->boundPort(), kSwitchA);
     auto agent = std::make_unique<FakeDevice>(server->boundPort(), kAgent);
@@ -200,12 +201,13 @@ TEST_F(PcAgentDispatchTest, JustDisconnectedAgentIsReportedImmediatelyWithShutdo
 
     ::testing::internal::CaptureStderr();
     const auto started = std::chrono::steady_clock::now();
-    sender->sendToPcAgent(kShutdownPayload);
+    const Status delivered = sender->sendToPcAgent(kShutdownPayload);
     const auto elapsed = std::chrono::steady_clock::now() - started;
     const std::string log = ::testing::internal::GetCapturedStderr();
 
+    EXPECT_FALSE(delivered.ok());
     EXPECT_LT(elapsed, 500ms);
-    EXPECT_NE(log.find("연결 끊김 — 종료 메시지 못 보냄, 45초 뒤 전원 차단"), std::string::npos) << log;
+    EXPECT_NE(log.find("연결 끊김 — 종료 메시지 못 보냄"), std::string::npos) << log;
     EXPECT_FALSE(isConnected(FakeMacResolver::loopbackId(kAgent)));
     EXPECT_TRUE(switchA.lines().empty());
 }
@@ -225,7 +227,7 @@ TEST_F(PcAgentDispatchTest, ReconnectedAgentReceivesShutdownInsteadOfDroppedOldC
     ASSERT_TRUE(waitUntilConnectedCount(1));
 
     ::testing::internal::CaptureStderr();
-    sender->sendToPcAgent(kShutdownPayload);
+    EXPECT_TRUE(sender->sendToPcAgent(kShutdownPayload).ok());
     const std::string log = ::testing::internal::GetCapturedStderr();
     EXPECT_EQ(newAgent.lines(), std::vector<std::string>{kShutdownLine}) << log;
     EXPECT_EQ(log.find("연결 끊김"), std::string::npos) << log;
