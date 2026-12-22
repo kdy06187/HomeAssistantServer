@@ -32,7 +32,7 @@ protected:
         std::ofstream(configPath) << "SN-1,101\n";
         matter = std::make_unique<MatterController>(runner, [](const std::string&) {
             return Result<uint32_t>::success(20202021);
-        }, "/fake/chip-tool", configPath, (dir_ / "chip-tool").string());
+        }, clock, "/fake/chip-tool", configPath, (dir_ / "chip-tool").string());
         ASSERT_TRUE(matter->Initialize());
         ASSERT_TRUE(database.init(":memory:"));
         manager.registerDriver(ProtocolType::MATTER, matter.get());
@@ -62,11 +62,11 @@ protected:
 
     fs::path dir_;
     FakeChipToolRunner runner;
+    FakeClock clock;  // matter가 참조하므로 먼저 선언한다
     std::unique_ptr<MatterController> matter;
     FakeProtocolDriver pcMessageSink;
     DatabaseManager database;
     DriverManager deviceDrivers;
-    FakeClock clock;
     DelayedCommandScheduler scheduler{clock};
     DeviceManager manager{database, deviceDrivers, scheduler, clock};
 };

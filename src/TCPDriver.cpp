@@ -236,13 +236,11 @@ std::string TCPDriver::readDeviceState(const std::string& deviceId, bool /*isMan
     // state가 없거나 문자열이 아니면(숫자 등) 기존 "응답 오류" 경로와 같게 처리한다
     const auto parsedState = TcpProtocol::parseStateResponse(res);
     if (!parsedState) {
-        std::cerr << "[TCPDriver] 기기 상태 조회 실패 (오프라인 또는 응답 오류): " << deviceId << std::endl;
+        // 연결이 없는 기기는 매분 이 길로 오므로 남기지 않는다(OFFLINE으로 바뀐 순간은 DeviceManager가 남긴다)
+        if (!res.is_null()) std::cerr << "[TCPDriver] 기기 상태 응답 형식 오류: " << deviceId << std::endl;
         return "OFFLINE";
     }
-    const std::string& currentState = *parsedState;
-    std::cout << "[TCPDriver] 기기 상태 조회 : " << deviceId << " 현재 상태 ➔ [" << currentState << "]" << std::endl;
-
-    return currentState;
+    return *parsedState;
 }
 Status TCPDriver::sendTo(const std::string& deviceId, const std::string& jsonLine) {
     return messageSender_.sendTo(deviceId, jsonLine);

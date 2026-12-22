@@ -398,10 +398,7 @@ std::vector<std::string> TcpServer::closeConnectionsNotIn(const std::unordered_s
 
 json TcpServer::sendAndReceive(const std::string& deviceId, const json& request, std::chrono::milliseconds timeout) {
     auto connection = find(deviceId);
-    if (!connection) {
-        std::cerr << "[TCPDriver] 기기 소켓을 찾을 수 없습니다: " << deviceId << std::endl;
-        return nullptr;
-    }
+    if (!connection) return nullptr;
 
     const auto lines = connection->request(request.dump() + "\n", timeout, isJsonObjectLine);
     if (connection->isClosed()) removeIfSame(deviceId, connection);

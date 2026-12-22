@@ -16,6 +16,7 @@
 #include "DriverManager.hpp"
 #include "Command.hpp"
 #include <unordered_set>
+#include <chrono>
 #include <optional>
 #include "EnergyAggregation.hpp"
 #include "RequestValidation.hpp"
@@ -107,7 +108,7 @@ public:
     // 종료가 시작됐음을 알린다. 이후 드라이버 호출 실패(취소된 chip-tool 등)는 기기 상태·DB에 기록하지 않는다
     void beginShutdown() { isShuttingDown_ = true; }
 
-    // 모든 기기를 한 번 점검한다. 주기 호출은 PeriodicTasks가 맡는다
+    // 모든 기기를 한 번 점검한다. 주기 호출은 PeriodicTasks가 맡는다. 로그는 첫 점검과 그 뒤 1시간마다 요약 한 줄
     void runHealthCheck();
 
     // 존재·드라이버 확인 → 락 밖에서 조회 → 성공할 때만 통계 반영. 실패하면 DB는 그대로다
@@ -121,6 +122,8 @@ public:
     Result<PurgeResult> runRetentionCleanup();
 
 private:
+    static constexpr std::chrono::hours kHealthSummaryInterval{1};
+    void logHealthSummaryIfDue(int onlineCount, int unknownCount, const std::vector<std::string>& offlineIds);
     bool isRegistered(const std::string& id);
     // 드라이버에 명령을 보내고 결과에 따라 상태를 갱신한다. 즉시 실행과 지연 만기 실행이 함께 쓴다
     CommandResult executeHardware(const std::string& id, const DeviceCommand& command,
@@ -167,4 +170,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<std::mutex>> registrationLocks_;
     // 등록의 "복구 판정 → 저장"과 보관 기간 정리(purgeExpired)를 겹치지 않게 한다. ID 락 다음, DB 앞(DB 호출만)
     std::mutex retentionMutex_;
+    // 마지막 요약 시각만 보호(메모리만)
+    std::mutex healthSummaryMutex_;
+    std::optional<std::chrono::steady_clock::time_point> lastHealthSummaryAt_;
 };
