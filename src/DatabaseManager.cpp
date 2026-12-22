@@ -183,12 +183,9 @@ std::optional<int> DatabaseManager::readUserVersionLocked() {
     return version;
 }
 
-bool DatabaseManager::backupLocked(const std::string& dbPath, int currentVersion,
-                                   const std::string& timestampUtc) {
-    const std::string backupPath = dbPath + ".bak-v" + std::to_string(currentVersion) + "-" + timestampUtc;
-
+bool DatabaseManager::writeSnapshotLocked(const std::string& destinationPath) {
     // O_EXCL: 기존 파일을 덮어쓰지 않고, 처음부터 0600으로 만들어 권한 노출 구간을 없앤다
-    int fd = ::open(backupPath.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    int fd = ::open(destinationPath.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
     if (fd < 0) {
         std::cerr << "[DB] 백업 파일 생성 실패: " << std::strerror(errno) << std::endl;
         return false;
@@ -198,7 +195,7 @@ bool DatabaseManager::backupLocked(const std::string& dbPath, int currentVersion
     auto failAndRemove = [&](const char* reason) {
         std::cerr << "[DB] 백업 실패: " << reason << std::endl;
         std::error_code ec;
-        std::filesystem::remove(backupPath, ec);
+        std::filesystem::remove(destinationPath, ec);
         return false;
     };
 
@@ -208,13 +205,29 @@ bool DatabaseManager::backupLocked(const std::string& dbPath, int currentVersion
         sqlite3_finalize(stmt);
         return failAndRemove(reason.c_str());
     }
-    sqlite3_bind_text(stmt, 1, backupPath.c_str(), -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 1, destinationPath.c_str(), -1, SQLITE_STATIC);
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) return failAndRemove("VACUUM INTO");
 
-    if (!backupPassesIntegrityCheck(backupPath)) return failAndRemove("무결성 검사");
-    if (::chmod(backupPath.c_str(), 0600) != 0) return failAndRemove("권한 설정");
+    if (!backupPassesIntegrityCheck(destinationPath)) return failAndRemove("무결성 검사");
+    if (::chmod(destinationPath.c_str(), 0600) != 0) return failAndRemove("권한 설정");
+    return true;
+}
+
+bool DatabaseManager::snapshotTo(const std::string& destinationPath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) {
+        std::cerr << "[DB] 백업 실패: DB가 열려 있지 않음" << std::endl;
+        return false;
+    }
+    return writeSnapshotLocked(destinationPath);
+}
+
+bool DatabaseManager::backupLocked(const std::string& dbPath, int currentVersion,
+                                   const std::string& timestampUtc) {
+    const std::string backupPath = dbPath + ".bak-v" + std::to_string(currentVersion) + "-" + timestampUtc;
+    if (!writeSnapshotLocked(backupPath)) return false;
 
     pruneOldBackups(dbPath, std::filesystem::path(backupPath).filename().string());
     std::cout << "[DB] 백업 완료: " << backupPath << std::endl;

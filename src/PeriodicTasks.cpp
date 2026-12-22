@@ -1,4 +1,5 @@
 #include "PeriodicTasks.hpp"
+#include "BackupService.hpp"
 #include "DeviceManager.hpp"
 #include "RequestValidation.hpp"
 #include <iostream>
@@ -13,7 +14,8 @@ bool shouldRunCleanup(long long tickCount) {
     return (tickCount - kFirstCleanupTick) % kCleanupIntervalTicks == 0;
 }
 
-PeriodicTasks::PeriodicTasks(DeviceManager& deviceManager) : deviceManager_(deviceManager) {}
+PeriodicTasks::PeriodicTasks(DeviceManager& deviceManager, BackupService* backup)
+    : deviceManager_(deviceManager), backup_(backup) {}
 
 PeriodicTasks::~PeriodicTasks() {
     stop();
@@ -56,6 +58,13 @@ void PeriodicTasks::run() {
             deviceManager_.runHealthCheck();
         } catch (const std::exception& e) {
             std::cerr << "[PeriodicTasks] 경고 : 헬스체크 예외, 다음 주기에 다시 시도 (" << RequestValidation::sanitizeForLog(e.what()) << ")" << std::endl;
+        }
+        if (backup_) {
+            try {
+                backup_->runIfDue();
+            } catch (const std::exception& e) {
+                std::cerr << "[PeriodicTasks] 경고 : 백업 예외, 다음 주기에 다시 시도 (" << RequestValidation::sanitizeForLog(e.what()) << ")" << std::endl;
+            }
         }
         ++tickCount;
         // 정리 중에 종료 신호가 와도 트랜잭션이 끝난 뒤 stop()의 join이 풀린다

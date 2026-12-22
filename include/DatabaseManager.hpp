@@ -60,6 +60,8 @@ public:
     // 활성·없는 행은 지우지 않고 DeviceNotFound, DB 오류는 Internal(아무것도 안 지움)
     Status purgeDeviceRecords(const std::string& id);
     void close();
+    // 지금 DB를 새 파일(0600)로 복사하고 무결성을 검사한다. 이미 있는 파일은 덮어쓰지 않는다. 실패하면 만들던 파일을 지운다
+    bool snapshotTo(const std::string& destinationPath);
 
     bool initEnergyTable(); // 전력량 테이블 초기화
     // 실패하면 false이고 통계는 바뀌지 않는다
@@ -86,6 +88,7 @@ private:
     bool initEnergyTableLocked();
     bool initHistoryTableLocked();
     bool migrateToV1Locked();
+    bool writeSnapshotLocked(const std::string& destinationPath);
     bool backupLocked(const std::string& dbPath, int currentVersion, const std::string& timestampUtc);
     // 조회 자체가 실패하면 nullopt("없음"·0과 구분한다)
     std::optional<bool> tableExistsLocked(const char* tableName);

@@ -15,6 +15,7 @@
 #include "PCDriver.hpp"
 #include "TcpMessageSender.hpp"
 #include "ApiAuth.hpp"
+#include "BackupService.hpp"
 #include "PeriodicTasks.hpp"
 #include "Clock.hpp"
 #include "DelayedCommandScheduler.hpp"
@@ -111,7 +112,10 @@ int main() {
     // 소멸은 선언의 역순: 스케줄러 가드가 먼저(지연 명령 정지) → TCP 가드(수락 정지). 정상 종료 순서와 같다
     TcpServerStopGuard tcpServerStopGuard(tcpDriver);
     SchedulerStopGuard schedulerStopGuard(scheduler);
-    PeriodicTasks periodicTasks(manager);
+    BackupService backup(database, [&matterController](const std::filesystem::path& destination) {
+        return matterController.copyRegistrationTo(destination);
+    }, clock, "../backup");
+    PeriodicTasks periodicTasks(manager, &backup);
 
     // 접속한 TCP 기기의 IP를 목록(E1)·DB에 반영한다. 수락 스레드가 맵 락 없이 부른다
     tcpDriver.setConnectionListener([&manager](const TcpConnectionInfo& info) {

@@ -10,6 +10,8 @@ config/chip-tool/
 # 배포 보관본·DB 백업 (옛 운영 데이터, 커밋 금지)
 db/*.old-*
 db/*.bak-*
+# 자동 백업(DB·기기 제어 키)
+backup/
 config/*.old-*
 config/*.new
 

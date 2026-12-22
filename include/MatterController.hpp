@@ -1,5 +1,7 @@
 #pragma once
 #include "Clock.hpp"
+#include "CopyOutcome.hpp"
+#include <filesystem>
 #include "ProtocolDriver.hpp"
 #include "ChipToolRunner.hpp"
 #include <optional>
@@ -28,6 +30,10 @@ public:
                      std::string storageDirectory = "../config/chip-tool",
                      std::chrono::milliseconds chipToolWaitLimit = kChipToolWaitLimit);
     ~MatterController();
+
+    // 백업용: chip-tool 저장소와 등록 파일을 destination(이미 있는 폴더)에 복사한다(폴더 0700, 파일 0600).
+    // chip-tool이 돌고 있으면 기다리지 않고 Busy. fabric 키가 들어 있으므로 destination은 소유자 전용이어야 한다
+    CopyOutcome copyRegistrationTo(const std::filesystem::path& destination);
 
     static constexpr ProtocolCapabilities kCapabilities{false, true, false, {}, {}};
     ProtocolCapabilities capabilities() const override { return kCapabilities; }

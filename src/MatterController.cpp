@@ -84,6 +84,38 @@ void MatterController::shutdown(){
     std::cout << "[MatterController] 종료" << std::endl;
 }
 
+CopyOutcome MatterController::copyRegistrationTo(const std::filesystem::path& destination) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path storageCopy = destination / "chip-tool";
+    {
+        // chip-tool은 저장소 파일을 임시 파일로 바꿔 끼운다. 도는 중에 복사하면 파일끼리 시점이 어긋난다
+        std::unique_lock<std::timed_mutex> turn(chipToolMutex_, std::try_to_lock);
+        if (!turn.owns_lock()) return CopyOutcome::Busy;
+        fs::copy(mStorageDirectory, storageCopy, fs::copy_options::recursive, ec);
+    }
+    if (ec) {
+        std::cerr << "[MatterController] chip-tool 저장소 백업 실패: " << ec.message() << std::endl;
+        return CopyOutcome::Failed;
+    }
+    const fs::path configCopy = destination / "registered_devices.txt";
+    {
+        std::lock_guard<std::mutex> fileLock(fileMutex_);
+        // 기기를 한 번도 등록하지 않았으면 파일이 없는 것이 정상이다
+        if (fs::exists(mConfigFilePath, ec)) fs::copy_file(mConfigFilePath, configCopy, ec);
+    }
+    if (!ec) fs::permissions(storageCopy, fs::perms::owner_all, ec);
+    for (fs::recursive_directory_iterator it(destination, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) fs::permissions(it->path(), fs::perms::owner_read | fs::perms::owner_write, ec);
+        if (ec) break;
+    }
+    if (ec) {
+        std::cerr << "[MatterController] 등록 정보 백업 실패: " << ec.message() << std::endl;
+        return CopyOutcome::Failed;
+    }
+    return CopyOutcome::Copied;
+}
+
 MatterController::ChipToolOutcome MatterController::runChipTool(const std::vector<std::string>& subcommand,
                                                                 std::chrono::milliseconds timeout,
                                                                 ChipToolWait wait,
