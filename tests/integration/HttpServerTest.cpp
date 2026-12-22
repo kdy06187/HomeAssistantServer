@@ -330,7 +330,18 @@ TEST_F(HttpServerTest, E1ListsDevices) {
     ASSERT_TRUE(one);
     EXPECT_EQ(json::parse(one->body),
               json::parse(R"({"totalCount":1,"devices":[
-                  {"deviceId":"FAKE_1","name":"lamp","protocolType":"TCP_DIY","state":"UNKNOWN","ip":null}]})"));
+                  {"deviceId":"FAKE_1","name":"lamp","protocolType":"TCP_DIY","state":"UNKNOWN","ip":null,"offlineSince":null}]})"));
+}
+
+TEST_F(HttpServerTest, E1ShowsOfflineSinceAsUtcIso8601) {
+    addDevice(ProtocolType::TCP_DIY, "FAKE_1", "lamp");
+    clock.advance(*UtcTime::fromDbText("2026-12-22 07:30:00") - clock.utcNow());
+    manager.updateDeviceState("FAKE_1", "OFFLINE");
+    auto response = httplib::Client("127.0.0.1", port).Get("/api/devices", authHeaders());
+    ASSERT_TRUE(response);
+    const json body = json::parse(response->body);
+    EXPECT_EQ(body["devices"][0]["state"], "OFFLINE");
+    EXPECT_EQ(body["devices"][0]["offlineSince"], "2026-12-22T07:30:00Z");
 }
 
 // TCP 기기는 마지막 접속 IP(문자열), Matter는 null. 재접속으로 IP가 바뀌면 목록에 반영된다
@@ -466,6 +477,28 @@ TEST_F(HttpServerTest, E2BlockedByDeviceDriverReturns409) {
     EXPECT_TRUE(tcpFake.sentCommands.empty());
 }
 
+TEST_F(HttpServerTest, E2WithoutPcAgentReturns409AndForceReturns202) {
+    registerPcDriver();
+    addDevice(ProtocolType::TCP_DIY, "FAKE_1", "pc", {DriverType::PC_DRIVER});
+    manager.updateDeviceState("FAKE_1", "ON");
+    tcpFake.pcAgentResult = Status::failure(ErrorCode::DeviceUnreachable, "no agent");
+
+    for (const char* body : {R"({"deviceId":"FAKE_1","command":"OFF"})", R"({"deviceId":"FAKE_1","command":"OFF","force":false})"}) {
+        auto refused = post("/api/control", body);
+        ASSERT_TRUE(refused);
+        EXPECT_EQ(refused->status, 409) << body;
+        EXPECT_EQ(json::parse(refused->body), json::parse(
+            R"({"error":{"code":"PC_AGENT_UNAVAILABLE","message":"PC가 종료 신호를 받지 못해 전원을 끄지 않았습니다."}})")) << body;
+    }
+
+    auto forced = post("/api/control", R"({"deviceId":"FAKE_1","command":"OFF","force":true})");
+    ASSERT_TRUE(forced);
+    EXPECT_EQ(forced->status, 202);
+    EXPECT_EQ(json::parse(forced->body),
+              json::parse(R"({"deviceId":"FAKE_1","state":"ON","pendingCommand":"OFF","delaySeconds":45})"));
+    EXPECT_TRUE(tcpFake.sentCommands.empty());
+}
+
 TEST(HttpServerDelayedCommandTest, E2DelayedCommandReturns202WithPendingCommand) {
     DatabaseManager database;
     DriverManager deviceDrivers;
@@ -576,7 +609,9 @@ TEST_F(HttpServerTest, E2InvalidRequestsReturn400Envelope) {
         R"({"deviceId":"FAKE_1","command":"REBOOT"})",  // 허용되지 않은 명령
         "not json", "{}", "[]", "null",
         R"({"deviceId":"FAKE_1"})", R"({"command":"ON"})",
-        R"({"deviceId":1,"command":"ON"})", R"({"deviceId":"FAKE_1","command":true})"};
+        R"({"deviceId":1,"command":"ON"})", R"({"deviceId":"FAKE_1","command":true})",
+        R"({"deviceId":"FAKE_1","command":"ON","force":"true"})", R"({"deviceId":"FAKE_1","command":"ON","force":1})",
+        R"({"deviceId":"FAKE_1","command":"ON","force":null})"};
     for (const std::string& body : bodies) {
         auto response = post("/api/control", body);
         ASSERT_TRUE(response) << body;

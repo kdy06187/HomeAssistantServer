@@ -20,6 +20,7 @@ public:
     bool sendCommandResult = true;
     std::string stateToReturn = "ON";
     bool unpairResult = true;
+    Status pcAgentResult = Status::success();
     Result<CommissionOutcome> commissionResult =
         Result<CommissionOutcome>::success(CommissionOutcome{"FAKE_1"});
     Result<EnergyReading> energyResult = Result<EnergyReading>::success(EnergyReading{0, 0});
@@ -127,9 +128,10 @@ public:
         sentMessages.emplace_back(deviceId, jsonLine);
         return Status::success();
     }
-    void sendToPcAgent(const std::string& jsonLine) override {
+    Status sendToPcAgent(const std::string& jsonLine) override {
         std::lock_guard<std::mutex> lock(recordMutex);
         pcAgentMessages.push_back(jsonLine);
+        return pcAgentResult;
     }
 
     std::mutex recordMutex;

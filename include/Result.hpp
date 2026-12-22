@@ -5,7 +5,7 @@
 
 enum class ErrorCode {
     None, InvalidRequest, UnsupportedOperation, Unauthorized, NotFound,
-    DeviceNotFound, JobNotFound, CommandBlocked, CommissionBusy, DeviceUnreachable,
+    DeviceNotFound, JobNotFound, CommandBlocked, PcAgentUnavailable, CommissionBusy, DeviceUnreachable,
     CommissionFailed, CommissionTimeout, Cancelled, AlreadyRegistered, Internal
 };
 

@@ -156,6 +156,70 @@ TEST(DeviceManagerPcDriverTest, OffOnRunningPcSendsShutdownMessageAndDefersHardw
     EXPECT_TRUE(tcpFake.sentCommands.empty());
 }
 
+// 종료 신호가 닿지 않으면 예약도 하드웨어 실행도 없다. 강제하면 예약되고, 그 사이 켜기로 취소할 수 있다
+TEST(DeviceManagerPcDriverTest, OffWithoutPcAgentIsRefusedUnlessForced) {
+    DatabaseManager database;
+    DriverManager deviceDrivers;
+    FakeClock clock;
+    DelayedCommandScheduler scheduler{clock};
+    DeviceManager manager{database, deviceDrivers, scheduler, clock};
+    FakeProtocolDriver tcpFake;
+    ASSERT_TRUE(database.init(":memory:"));
+    tcpFake.pcAgentResult = Status::failure(ErrorCode::DeviceUnreachable, "no agent");
+    manager.registerDriver(ProtocolType::TCP_DIY, &tcpFake);
+    deviceDrivers.registerDriver(DriverType::PC_DRIVER, [&tcpFake]() {
+        return std::make_shared<PCDriver>(&tcpFake);
+    });
+    ASSERT_TRUE(manager.addDevice("PC", "pc", ProtocolType::TCP_DIY, {DriverType::PC_DRIVER}));
+    manager.updateDeviceState("PC", "ON");
+
+    const CommandResult refused = manager.executeCommand("PC", DeviceCommand::turnOff());
+    EXPECT_EQ(refused.outcome, CommandOutcome::Failed);
+    EXPECT_EQ(refused.error.code, ErrorCode::PcAgentUnavailable);
+    EXPECT_EQ(refused.state, "ON");
+    EXPECT_FALSE(scheduler.pending("PC"));
+
+    const CommandResult forced = manager.executeCommand("PC", DeviceCommand::turnOff(), true);
+    EXPECT_EQ(forced.outcome, CommandOutcome::Accepted);
+    EXPECT_EQ(forced.delaySeconds, 45);
+    EXPECT_TRUE(scheduler.pending("PC"));
+    EXPECT_TRUE(tcpFake.sentCommands.empty());
+
+    EXPECT_EQ(manager.executeCommand("PC", DeviceCommand::turnOn()).outcome, CommandOutcome::Succeeded);
+    EXPECT_FALSE(scheduler.pending("PC"));
+}
+
+// 처음 끊긴 시각을 유지하고, 돌아오면 지우고, 다시 끊기면 새로 센다
+TEST_F(DeviceManagerIntegrationTest, OfflineSinceKeepsFirstTimeAndResetsOnRecovery) {
+    ASSERT_TRUE(manager.addDevice("A", "lamp", ProtocolType::TCP_DIY, {}));
+    const auto offlineSince = [&] {
+        Device device;
+        EXPECT_TRUE(manager.getDevice("A", device));
+        return device.offlineSince;
+    };
+    EXPECT_FALSE(offlineSince());
+
+    const auto firstOffline = clock.utcNow();
+    tcpFake.stateToReturn = "OFFLINE";
+    manager.getDeviceState("A");
+    clock.advance(std::chrono::minutes(10));
+    manager.getDeviceState("A");
+    EXPECT_EQ(offlineSince(), firstOffline);
+
+    // 상태를 모르는 것은 복귀가 아니다
+    tcpFake.stateToReturn = "UNKNOWN";
+    manager.getDeviceState("A");
+    EXPECT_EQ(offlineSince(), firstOffline);
+
+    tcpFake.stateToReturn = "ON";
+    manager.getDeviceState("A");
+    EXPECT_FALSE(offlineSince());
+
+    tcpFake.sendCommandResult = false;
+    manager.executeCommand("A", DeviceCommand::turnOff());
+    EXPECT_EQ(offlineSince(), clock.utcNow());
+}
+
 TEST_F(DeviceManagerIntegrationTest, GetDeviceStateReadsDriverAndUpdatesState) {
     commissionVia(manager, &tcpFake, ProtocolType::TCP_DIY, "lamp", "");
     tcpFake.stateToReturn = "OFF";

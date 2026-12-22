@@ -1,4 +1,6 @@
 #pragma once
+#include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -15,6 +17,8 @@ struct Device {
     std::string state;
     // TCP_DIY 기기의 마지막 접속 IP(표시용). 모르면 빈 문자열, Matter는 항상 빈 문자열
     std::string ip;
+    // OFFLINE으로 바뀐 시각. 메모리에만 두고 DeviceManager::updateDeviceState만 바꾼다
+    std::optional<std::chrono::system_clock::time_point> offlineSince;
 
     // 🌟 핵심: 기기에 부착된 특수 드라이버들을 담아두는 배열
     // (이 드라이버들을 꺼내서 실행하는 역할은 DriverManager가 담당합니다)

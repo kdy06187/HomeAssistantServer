@@ -246,6 +246,6 @@ Status TCPDriver::sendTo(const std::string& deviceId, const std::string& jsonLin
     return messageSender_.sendTo(deviceId, jsonLine);
 }
 
-void TCPDriver::sendToPcAgent(const std::string& jsonLine) {
-    messageSender_.sendToPcAgent(jsonLine);
+Status TCPDriver::sendToPcAgent(const std::string& jsonLine) {
+    return messageSender_.sendToPcAgent(jsonLine);
 }

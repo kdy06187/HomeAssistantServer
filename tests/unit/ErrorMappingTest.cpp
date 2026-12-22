@@ -19,6 +19,7 @@ const ExpectedRow kRows[] = {
     {ErrorCode::DeviceNotFound, 404, "DEVICE_NOT_FOUND", "등록되지 않은 기기입니다."},
     {ErrorCode::JobNotFound, 404, "JOB_NOT_FOUND", "없는 등록 작업입니다."},
     {ErrorCode::CommandBlocked, 409, "COMMAND_BLOCKED", "기기 드라이버가 명령을 막았습니다."},
+    {ErrorCode::PcAgentUnavailable, 409, "PC_AGENT_UNAVAILABLE", "PC가 종료 신호를 받지 못해 전원을 끄지 않았습니다."},
     {ErrorCode::CommissionBusy, 409, "COMMISSION_BUSY", "다른 기기 등록이 진행 중입니다."},
     {ErrorCode::Internal, 500, "INTERNAL_ERROR", "서버 내부 오류입니다."},
     {ErrorCode::DeviceUnreachable, 502, "DEVICE_UNREACHABLE", "기기가 응답하지 않습니다."},

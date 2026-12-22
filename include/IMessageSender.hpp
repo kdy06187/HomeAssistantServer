@@ -9,6 +9,7 @@ public:
 
     // 한 기기에 메시지 한 줄(JSON 문자열)을 보낸다
     virtual Status sendTo(const std::string& deviceId, const std::string& jsonLine) = 0;
-    // PC 에이전트에게 보낸다(에이전트 설정이 없으면 연결된 모든 기기에). 결과는 로그로만 남긴다
-    virtual void sendToPcAgent(const std::string& jsonLine) = 0;
+    // PC 에이전트에게 보낸다. 에이전트가 성공으로 답했을 때만 성공이다.
+    // 에이전트 설정이 없으면 연결된 모든 기기에 보내고, 누가 받았는지 알 수 없으므로 항상 성공이다
+    virtual Status sendToPcAgent(const std::string& jsonLine) = 0;
 };

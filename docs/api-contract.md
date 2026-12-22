@@ -1,11 +1,11 @@
-# HomeAssistant REST API 계약서 v2.1
+# HomeAssistant REST API 계약서 v2.2
 
 | 항목 | 값 |
 |---|---|
-| 버전 / 상태 | **v2.1 / 승인됨** (2026-11-29, 사용자, 협업현황 결정 94 — 14b D7). v2.0 승인 2026-11-28(초안 2026-11-17 작성 → 11-18~24 수정 → 14번 확정 U-1~U-8). v2.1은 MINOR: 입력 상한 3건만 추가(정상 입력 동작 같음) |
+| 버전 / 상태 | **v2.2 / 승인됨** (2026-12-22, 사용자, `docs/22` D1~D5). v2.2는 MINOR: E1 `offlineSince`, E2 `force`·409 `PC_AGENT_UNAVAILABLE`. 예약(E9~E12)은 구현할 때 같은 v2.2에 추가한다. 이전 v2.1 (2026-11-29, 사용자, 협업현황 결정 94 — 14b D7). v2.0 승인 2026-11-28(초안 2026-11-17 작성 → 11-18~24 수정 → 14번 확정 U-1~U-8). v2.1은 MINOR: 입력 상한 3건만 추가(정상 입력 동작 같음) |
 | 기준 코드 | 서버 main `2290159`(14b-4, v2.0 기준은 `4e13d7d`) (전환일 태그 `v2.0-deploy-1`). 설계 `docs/02_설계.md`, ADR-003·006·007·009·011 |
 | 이전 버전 | `docs/archive/api-contract-v1.0.md` v1.0 (승인 2026-11-16, As-Is, 1차 운영 `v1.0-deploy-1`) |
-| 원본·규칙 | 원본은 서버 저장소 `docs/api-contract.md`. 앱은 사본 `docs/api-contract.md`를 두고 첫 줄에 "원본 v2.1 기준"을 적는다. 서버 먼저, 앱 나중. 바꿀 때마다 버전을 올리고 변경 이력에 적는다 |
+| 원본·규칙 | 원본은 서버 저장소 `docs/api-contract.md`. 앱은 사본 `docs/api-contract.md`를 두고 첫 줄에 "원본 v2.2 기준"을 적는다. 서버 먼저, 앱 나중. 바꿀 때마다 버전을 올리고 변경 이력에 적는다 |
 
 ## 1. 공통 규칙
 
@@ -38,6 +38,7 @@
 | 404 | `JOB_NOT_FOUND` | 없는 등록 작업입니다. | 없는 작업(서버 재시작 후 포함), 형식이 틀린 `jobId` |
 | 404 | `NOT_FOUND` | 없는 경로입니다. | 없는 경로, 형식이 틀린 `{deviceId}` |
 | 409 | `COMMAND_BLOCKED` | 기기 드라이버가 명령을 막았습니다. | E2 |
+| 409 | `PC_AGENT_UNAVAILABLE` | PC가 종료 신호를 받지 못해 전원을 끄지 않았습니다. | E2 (v2.2) |
 | 409 | `COMMISSION_BUSY` | 다른 기기 등록이 진행 중입니다. | E3 (동시 1개) |
 | 413 | `PAYLOAD_TOO_LARGE` | 요청 본문이 너무 큽니다. | 16KiB 초과. 서버가 본문을 다 받기 전에 연결이 끊길 수 있으므로 앱은 본문 없이도 처리 |
 | 500 | `INTERNAL_ERROR` | 서버 내부 오류입니다. | |
@@ -73,12 +74,17 @@
 
 ### E1. GET `/api/devices`
 
-**200** `{"totalCount": 2, "devices": [{"deviceId": "TCP_A1B2C3D4E5F6", "name": "거실 전등", "protocolType": "TCP_DIY", "state": "ON", "ip": "192.168.0.50"}, {"deviceId": "SN12345", "name": "스마트 플러그", "protocolType": "MATTER", "state": "OFF", "ip": null}]}`
+**200** `{"totalCount": 2, "devices": [{"deviceId": "TCP_A1B2C3D4E5F6", "name": "거실 전등", "protocolType": "TCP_DIY", "state": "ON", "ip": "192.168.0.50", "offlineSince": null}, {"deviceId": "SN12345", "name": "스마트 플러그", "protocolType": "MATTER", "state": "OFFLINE", "ip": null, "offlineSince": "2026-12-22T07:30:00Z"}]}`
 - 숨김 기기는 안 나온다. `state`는 저장된 마지막 상태(최신은 E5). 재시작 직후 `OFFLINE`이 `ON`/`OFF`로 보일 수 있다(헬스체크 60초).
+- `offlineSince`(v2.2): 서버가 `OFFLINE`으로 바뀐 것을 알아챈 시각(UTC). `OFFLINE`이 아니면 `null`. 서버가 재시작하면 새로 센다.
 
 ### E2. POST `/api/control`
 
-**요청** `{"deviceId": "TCP_A1B2C3D4E5F6", "command": "OFF"}`
+**요청** `{"deviceId": "TCP_A1B2C3D4E5F6", "command": "OFF", "force": false}`
+
+| 필드 | 필수 | 설명 |
+|---|---|---|
+| `force` | 아니오 | v2.2. 기본 `false`. `true`면 PC가 종료 신호를 받지 못해도 전원을 끈다. PC 드라이버의 끄기에만 뜻이 있고 나머지 명령에서는 무시한다 |
 
 | 경우 | HTTP | 본문 |
 |---|---|---|
@@ -86,10 +92,12 @@
 | 지연 수락(예: PC 드라이버 OFF) | **202** | `{"deviceId", "state": "ON", "pendingCommand": "OFF", "delaySeconds": 45}` |
 | 같은 명령 대기 중 | 202 | 같은 모양, `delaySeconds`는 남은 초. 종료 메시지 재전송 없음 |
 | 드라이버가 막음 | 409 | `COMMAND_BLOCKED` |
+| PC가 종료 신호를 받지 못함(에이전트 미연결·무응답·오류 응답, `force` 아님) | 409 | `PC_AGENT_UNAVAILABLE`. 전원은 그대로이고 예약도 없다(v2.2) |
 | 기기 응답 없음·실패 | 502 | `DEVICE_UNREACHABLE` (서버는 `OFFLINE` 기록) |
 | 없는·숨김 기기 | 404 | `DEVICE_NOT_FOUND` |
-| 허용 안 된 명령, JSON 오류, `deviceId`가 비었거나 64바이트 초과(v2.1) | 400 | `INVALID_REQUEST` |
+| 허용 안 된 명령, JSON 오류, `deviceId`가 비었거나 64바이트 초과(v2.1), `force`가 참/거짓이 아님(v2.2) | 400 | `INVALID_REQUEST` |
 
+- `PC_AGENT_UNAVAILABLE`이면 앱은 저장하지 않은 작업을 잃을 수 있다고 알리고, 사용자가 확인할 때만 `force: true`로 다시 보낸다. `force`여도 `delaySeconds`만큼 기다리므로 그 사이 `ON`으로 취소할 수 있다. 무응답은 PC가 신호를 받고 답만 늦은 경우일 수도 있다.
 - 202의 `state`는 바뀌기 전 상태. 앱은 `delaySeconds` 뒤 E5로 확인(지연 결과는 응답으로 안 옴).
 - 지연 OFF 대기 중 `ON`을 보내면 대기 OFF 취소. 서버 종료 시 대기 명령은 실행 안 하고 취소(Q-06).
 
@@ -281,3 +289,4 @@ MAJOR 아님: E7 `from/to/period/limit` 추가(MINOR, APP-REQ) / E7 순서 설�
 | | 2026-11-24 | E3 종료 중 502 `DEVICE_UNREACHABLE`, TCP_DIY 빈 `payload`인데 접속 주소가 LAN IPv4가 아니면 400(K18·K19, 결정 59) | REQ-10 | ✅ 13b | ⬜ |
 | v2.0 | 2026-11-28 | 초안 확정(14번 U-1~U-8): 머리 표·§7 정리, 413 문구, E3 409 "대기·실행 중", E8 형식 틀린 `jobId` 404, 제한 시간 실측(K-1 최대 37.2초 → 180초 유지, K-12 약 10초) | REQ-10·11·12·13, 결정 70~ | ✅ `4e13d7d` | ⬜ |
 | v2.1 | 2026-11-29 | MINOR(14b A-6·D7): E3 `driverTypes` 최대 3개·중복 불가, E3 `payload` `MT:` 256바이트 이하, E2·E4 본문 `deviceId` 1~64바이트(넘으면 400). 정상 입력 동작은 같음 | REQ-10, REQ-13, S2-07·08 | ✅ `2290159` | ⬜ |
+| v2.2 | 2026-12-22 | MINOR: E1 `offlineSince`, E2 `force`(선택)·409 `PC_AGENT_UNAVAILABLE`. **동작 변경**: PC 에이전트가 신호를 받지 못하면 202 대신 409(전원 유지) | REQ-21, REQ-24 | ✅ C4(배포 전) | ⬜ |

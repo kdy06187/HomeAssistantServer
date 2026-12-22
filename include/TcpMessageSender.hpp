@@ -15,8 +15,8 @@ public:
 
     // 성공 응답("status":"success")이면 성공, 연결 없음·무응답·오류 응답이면 DeviceUnreachable
     Status sendTo(const std::string& deviceId, const std::string& jsonLine) override;
-    // 결과는 로그로만 남긴다. 에이전트에게 못 보내도 호출자(PCDriver)는 정해진 지연 뒤 전원을 끈다
-    void sendToPcAgent(const std::string& jsonLine) override;
+    // 연결 없음·끊김·무응답·오류 응답이면 실패. 전원을 끌지는 호출자(PCDriver)가 정한다
+    Status sendToPcAgent(const std::string& jsonLine) override;
 
 private:
     TcpServer& server_;

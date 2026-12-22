@@ -367,6 +367,8 @@ ApiResponse HTTPServer::handleGetDevices(){
         } else {
             item["ip"] = nullptr;
         }
+        if (device.offlineSince) item["offlineSince"] = UtcTime::toIso8601(UtcTime::toDbText(*device.offlineSince));
+        else item["offlineSince"] = nullptr;
         devices.push_back(std::move(item));
     }
     json response;
@@ -380,14 +382,19 @@ ApiResponse HTTPServer::handleControlDevice(const std::string& requestBody){
     const auto deviceId = body ? readStringField(*body, "deviceId") : std::nullopt;
     const auto command = body ? readStringField(*body, "command") : std::nullopt;
     if (!deviceId || !command || !RequestValidation::isValidBodyDeviceId(*deviceId)) return ApiResponse::error(ErrorCode::InvalidRequest);
+    bool force = false;
+    if (const auto it = body->find("force"); it != body->end()) {
+        if (!it->is_boolean()) return ApiResponse::error(ErrorCode::InvalidRequest);
+        force = it->get<bool>();
+    }
     const auto deviceCommand = RequestValidation::parseControlCommand(*command);
     if (!deviceCommand) {
         std::cerr << "[HTTPServer] 허용되지 않은 명령 거부: " << RequestValidation::sanitizeForLog(*deviceId) << std::endl;
         return ApiResponse::error(ErrorCode::InvalidRequest);
     }
     std::cout << "[HTTPServer] 제어(POST) 요청: 기기 " << RequestValidation::sanitizeForLog(*deviceId)
-              << ", 명령 " << *command << std::endl;
-    const CommandResult result = mDeviceManager.executeCommand(*deviceId, *deviceCommand);
+              << ", 명령 " << *command << (force ? " (강제)" : "") << std::endl;
+    const CommandResult result = mDeviceManager.executeCommand(*deviceId, *deviceCommand, force);
     return controlResponseFor(result, *deviceId, *command);
 }
 

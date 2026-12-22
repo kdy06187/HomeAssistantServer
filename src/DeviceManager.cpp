@@ -127,12 +127,15 @@ std::string DeviceManager::getProtocolString(ProtocolType type) {
 }
 //기기 상태 업데이트
 bool DeviceManager::updateDeviceState(std::string id, std::string newState){
+    const auto now = clock_.utcNow();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = devices_.find(id);
         if(it == devices_.end()) return false;
         if (it->second.state == newState) return true;
         it -> second.state = newState;
+        if (newState == "OFFLINE") it->second.offlineSince = now;
+        else it->second.offlineSince.reset();
     }
     // 같은 기기의 동시 갱신이 DB에 역순으로 쓰일 수 있으나 주기 헬스체크가 바로잡는다
     int isActive = (newState == "ON" || newState == "TURN_ON") ? 1 : 0;
@@ -143,7 +146,7 @@ bool DeviceManager::updateDeviceState(std::string id, std::string newState){
 
 // 기기 제어
 // 반환하는 state는 응답에 그대로 쓰는 "명령 처리 후 상태"다(미등록은 UNKNOWN, 하드웨어를 안 건드렸으면 현재 상태)
-CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceCommand& command){
+CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceCommand& command, bool force){
     Device targetDevice;
     ProtocolDriver* protocolDriver = nullptr;
     // 기기와 프로토콜 드라이버를 락 안에서 복사해 두고, 드라이버 호출은 모두 락 밖에서 한다
@@ -172,9 +175,9 @@ CommandResult DeviceManager::executeCommand(const std::string& id, const DeviceC
     }
     if (pendingCommand) scheduler_.cancel(id, "다른 명령");
 
-    DriverResult action = deviceDrivers_.executeDriversForDevice(targetDevice, command);
+    DriverResult action = deviceDrivers_.executeDriversForDevice(targetDevice, command, force);
     if (!action.proceed_hardware) {
-        return CommandResult{CommandOutcome::Failed, Error{ErrorCode::CommandBlocked, "blocked by device driver"}, currentState, 0};
+        return CommandResult{CommandOutcome::Failed, Error{action.blockReason, "blocked by device driver"}, currentState, 0};
     }
 
     if (action.delay_seconds > 0) {

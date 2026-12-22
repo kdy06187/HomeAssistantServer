@@ -95,8 +95,9 @@ public:
                                                  const std::string& name, const std::vector<DriverType>& driverTypes);
     // 숨긴 시각부터 복구 기간(kRetentionDays) 안이면 true. 시각을 읽지 못하면 기록을 지우지 않도록 true
     static bool isWithinRestorePeriod(const std::string& deletedAtUtc, std::chrono::system_clock::time_point now);
-    // 디바이스 제어 API - 디바이스 ID와 명령을 받아 해당 디바이스를 제어
-    CommandResult executeCommand(const std::string& id, const DeviceCommand& command);
+    // 디바이스 제어 API - 디바이스 ID와 명령을 받아 해당 디바이스를 제어.
+    // force: PC가 종료 신호를 받지 못해도 끈다(사용자가 확인한 경우만)
+    CommandResult executeCommand(const std::string& id, const DeviceCommand& command, bool force = false);
     // 숨김 삭제. 없는(이미 숨긴) 기기는 DeviceNotFound, 숨김 저장 실패는 Internal(기기는 그대로 남는다)
     Result<DeleteOutcome> removeDevice(const std::string& id);
     std::unordered_set<std::string> activeDeviceIds();
