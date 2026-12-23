@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REQ-28~30 해설 — Matter 끊김 판정·재시도·실패 로그</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--sub:#5b6477;--ac:#2f6fed;--code:#0f1523;--codefg:#e6edf7;--bd:#dde1e8;--ok:#2f9e5b;--bad:#d04040;--warn:#c27b12}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131a;--card:#181d28;--fg:#e6e9ef;--sub:#9aa4b8;--ac:#6b9cff;--code:#0a0d14;--bd:#2a3142}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,"Noto Sans KR",sans-serif}
+main{max-width:940px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.75rem;margin:.4em 0 .1em}
+h2{font-size:1.25rem;margin:0 0 .6em;color:var(--ac)}
+h3{font-size:1.04rem;margin:1.2em 0 .4em}
+.lead{color:var(--sub);margin-bottom:20px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px 20px;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:rgba(127,127,127,.12)}
+pre{background:var(--code);color:var(--codefg);padding:12px 14px;border-radius:8px;overflow-x:auto;font-size:.84rem;line-height:1.5;margin:8px 0}
+pre.before{border-left:4px solid var(--bad)}
+pre.after{border-left:4px solid var(--ok)}
+code{font-family:ui-monospace,Consolas,monospace}
+p code,li code,td code{background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px;font-size:.88em}
+details{border:1px solid var(--bd);border-radius:8px;padding:8px 12px;margin:8px 0}
+summary{cursor:pointer;font-weight:600}
+.q{border-left:4px solid var(--ac);padding:4px 12px;margin:10px 0}
+.warn{border-left:4px solid var(--warn);background:rgba(194,123,18,.1);padding:8px 12px;border-radius:6px;margin:10px 0}
+.wwb{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:10px 0}
+.wwb div{border:1px solid var(--bd);border-radius:8px;padding:8px 10px;font-size:.93rem}
+.tag{display:inline-block;font-size:.78rem;font-weight:600;padding:1px 7px;border-radius:4px;margin-right:6px;vertical-align:middle}
+.tag.before{background:rgba(208,64,64,.16);color:var(--bad)}
+.tag.after{background:rgba(47,158,91,.16);color:var(--ok)}
+.svg-wrap{margin:10px 0 16px;overflow-x:auto}
+svg{width:100%;height:auto;max-width:880px;display:block}
+svg text{fill:var(--fg);font-size:12.5px}
+svg text.sub{fill:var(--sub);font-size:11.5px}
+svg text.ttl{font-weight:700;font-size:13px}
+svg .b{fill:var(--card);stroke:var(--ac);stroke-width:1.5}
+svg .g{fill:rgba(47,158,91,.14);stroke:var(--ok);stroke-width:1.5}
+svg .r{fill:rgba(208,64,64,.14);stroke:var(--bad);stroke-width:1.5}
+svg .y{fill:rgba(194,123,18,.14);stroke:var(--warn);stroke-width:1.5}
+svg .l{stroke:var(--sub);stroke-width:1.5;fill:none}
+svg .la{stroke:var(--ac);stroke-width:1.6;fill:none}
+svg .lr{stroke:var(--bad);stroke-width:1.6;fill:none}
+svg .lg{stroke:var(--ok);stroke-width:1.6;fill:none}
+svg .ld{stroke:var(--sub);stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+@media (max-width:600px){
+  main{padding:12px 10px 44px}
+  section{padding:14px 12px}
+  h1{font-size:1.45rem}
+}
+td:nth-child(2),th:nth-child(2){min-width:7em;word-break:keep-all}
+</style>
+</head>
+<body>
+<main>
+<h1>REQ-28~30 해설 — Matter 끊김 판정 · 재시도 · 실패 로그</h1>
+<p class="lead">일시적 통신 지연만으로 기기가 <code>OFFLINE</code>으로 떨어지지 않게 연속 실패 판정(REQ-28)과 제어 재시도(REQ-29), 원인 추적용 출력 로그(REQ-30)를 함께 넣었다. 설계: <code>docs/23_변경목록-Matter-끊김판정.md</code>.</p>
+
+<section>
+<h2>1. 한눈에 보기</h2>
+<ul>
+<li><b>왜 바꿨나(REQ-28·30)</b>: 정상 통신이 중앙값 2.5초(최대 3.5초)인데 <code>chip-tool</code>이 한 번 5초를 넘기면 즉시 <code>OFFLINE</code>이 되고 5분 동안 다시 묻지 않았다. 게다가 실패 출력이 남아 있지 않아 어느 단계에서 멈췄는지 알 수 없었다.</li>
+<li><b>무엇을 바꿨나(REQ-28)</b>: 자동 확인은 1번째 실패 때 저장된 상태(<code>ON</code>/<code>OFF</code>)를 유지한 채 30초만 쉬고, 연속 2번 실패해야 <code>OFFLINE</code>으로 확정한다. 수동 새로고침(<code>readDeviceState(…, true)</code>)은 그 요청 안에서 1번 더 묻는다. 전력 조회는 다시 묻지 않는다(이미 <code>OFFLINE</code>이면 1번만).</li>
+<li><b>무엇을 바꿨나(REQ-29·30)</b>: 켜기·끄기가 실패하면 0.5초 쉬었다가 1번 다시 보내되, 차례(<code>chipToolMutex_</code>)를 얻은 <b>뒤</b>에 더 새로운 명령이 들어왔으면 재시도를 포기한다. 실패 시 <code>chip-tool</code> 출력 끝 최대 4KiB에서 색상 코드·제어문자를 지우고 1시간 간격 제한으로 로그를 남긴다.</li>
+</ul>
+<table>
+<tr><th>파일</th><th>역할</th><th>변경 요약</th></tr>
+<tr><td><code>include/MatterController.hpp</code></td><td>헤더·상수·상태</td><td><code>kOfflineFailureCount</code>(2), <code>kFirstFailureRetryInterval</code>(30s), <code>kRetryDelay</code>(500ms), <code>kFailureOutputLogInterval</code>(1h), <code>kFailureLogTailBytes</code>(4096), <code>FailureStreak</code>, 명령 번호 맵(<code>mLatestCommandNumber</code>), <code>RetryPolicy</code> 추가</td></tr>
+<tr><td><code>src/MatterController.cpp</code></td><td>드라이버 구현</td><td>연속 실패 추적(<code>recordFailure</code>/<code>recordSuccess</code>/<code>shouldSkipAutomaticRead</code>), 1회 재시도와 <code>stillWanted</code> 확인(<code>runChipTool</code>/<code>runChipToolCommand</code>/<code>sendOnOff</code>), 로그 정리(<code>failureOutputForLog</code>) 구현</td></tr>
+<tr><td><code>tests/integration/MatterControllerTest.cpp</code></td><td>통합 시험</td><td>기존 시험 4개 기대값 수정 및 연속 실패·새 명령 끼어들기·로그 정리·<code>DeviceManager</code> 연동 시험 추가(<code>FakeChipToolRunner</code>·<code>FakeClock</code> 사용)</td></tr>
+</table>
+<p><code>ProcessChipToolRunner</code>, <code>DeviceManager</code>, <code>ScheduleService</code>, <code>HTTPServer</code>와 API 계약(<code>docs/api-contract.md</code>)은 바꾸지 않았다.</p>
+</section>
+
+<section>
+<h2>2. 흐름 그림</h2>
+
+<h3>2.1 자동 확인 상태 변화 (정상 → 1번 실패 → OFFLINE → 회복)</h3>
+<div class="svg-wrap">
+<svg viewBox="0 0 880 325" role="img" aria-label="자동 확인 상태 변화 다이어그램">
+<defs>
+  <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#8a93a6"/></marker>
+  <marker id="arr-g" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#2f9e5b"/></marker>
+  <marker id="arr-r" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#d04040"/></marker>
+</defs>
+
+<rect class="g" x="20" y="105" width="145" height="72" rx="10"/>
+<text class="ttl" x="92" y="129" text-anchor="middle">정상 상태</text>
+<text x="92" y="148" text-anchor="middle">연속 실패 0회</text>
+<text class="sub" x="92" y="165" text-anchor="middle">매 점검마다 조회</text>
+
+<rect class="y" x="280" y="100" width="210" height="82" rx="10"/>
+<text class="ttl" x="385" y="123" text-anchor="middle">1번 실패 (count = 1)</text>
+<text x="385" y="142" text-anchor="middle">UNKNOWN 반환 → 상태 유지</text>
+<text class="sub" x="385" y="160" text-anchor="middle">30초 쉼 · 전력 조회 건너뜀</text>
+<text class="sub" x="385" y="175" text-anchor="middle">출력 끝 4KiB 로그</text>
+
+<rect class="r" x="625" y="100" width="235" height="82" rx="10"/>
+<text class="ttl" x="742" y="123" text-anchor="middle">OFFLINE 확정 (count = 2)</text>
+<text x="742" y="142" text-anchor="middle">OFFLINE 반환</text>
+<text class="sub" x="742" y="160" text-anchor="middle">5분 간격 재확인</text>
+<text class="sub" x="742" y="175" text-anchor="middle">실패 출력은 1시간에 1번</text>
+
+<path class="lr" d="M165,141 H273" marker-end="url(#arr-r)"/>
+<text x="222" y="131" text-anchor="middle">1차 실패</text>
+
+<path class="l" d="M350,100 C350,48 420,48 420,94" marker-end="url(#arr)"/>
+<text x="385" y="37" text-anchor="middle">30초 안 재조회 → 건너뜀 (UNKNOWN)</text>
+
+<path class="lr" d="M490,141 H618" marker-end="url(#arr-r)"/>
+<text x="556" y="129" text-anchor="middle">30초 뒤 또 실패</text>
+<text class="sub" x="556" y="159" text-anchor="middle">(상태·전력 합산)</text>
+
+<path class="l" d="M705,100 C705,48 775,48 775,94" marker-end="url(#arr)"/>
+<text x="740" y="37" text-anchor="middle">5분 안: 건너뜀 / 5분 뒤 실패: 시각 갱신</text>
+
+<path class="lg" d="M365,182 C365,232 115,232 115,183" marker-end="url(#arr-g)"/>
+<text x="240" y="220" text-anchor="middle">30초 뒤 성공 → "1번 실패 뒤 회복"</text>
+
+<path class="lg" d="M742,182 C742,276 68,276 68,183" marker-end="url(#arr-g)"/>
+<text x="415" y="266" text-anchor="middle">5분 뒤(또는 수동 새로고침) 성공 → "온라인 복구됨." · count = 0</text>
+
+<text class="sub" x="440" y="308" text-anchor="middle">※ 차례 못 얻음(busy) · 종료 취소(cancelled)는 연속 실패 횟수에 세지 않음</text>
+</svg>
+</div>
+
+<h3>2.2 끄기 재시도 사이에 켜기가 끼어드는 시간 순서 (REQ-29)</h3>
+<div class="svg-wrap">
+<svg viewBox="0 0 880 410" role="img" aria-label="끄기 재시도 중 켜기가 끼어드는 시간 순서">
+<defs>
+  <marker id="s-arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#2f6fed"/></marker>
+  <marker id="s-sub" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#8a93a6"/></marker>
+  <marker id="s-bad" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#d04040"/></marker>
+  <marker id="s-ok" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#2f9e5b"/></marker>
+</defs>
+
+<rect class="b" x="25" y="10" width="150" height="36" rx="8"/><text class="ttl" x="100" y="33" text-anchor="middle">스레드 A (turnOff)</text>
+<rect class="b" x="255" y="10" width="160" height="36" rx="8"/><text class="ttl" x="335" y="33" text-anchor="middle">명령 번호 (stateMutex_)</text>
+<rect class="b" x="485" y="10" width="160" height="36" rx="8"/><text class="ttl" x="565" y="33" text-anchor="middle">실행 차례 (chipToolMutex_)</text>
+<rect class="b" x="710" y="10" width="145" height="36" rx="8"/><text class="ttl" x="782" y="33" text-anchor="middle">스레드 B (turnOn)</text>
+
+<line class="ld" x1="100" y1="46" x2="100" y2="395"/>
+<line class="ld" x1="335" y1="46" x2="335" y2="395"/>
+<line class="ld" x1="565" y1="46" x2="565" y2="395"/>
+<line class="ld" x1="782" y1="46" x2="782" y2="395"/>
+
+<path class="la" d="M100,72 H328" marker-end="url(#s-arr)"/>
+<text x="214" y="65" text-anchor="middle">1. issueCommandNumber(nodeId) → 번호 1</text>
+
+<path class="l" d="M100,108 H558" marker-end="url(#s-sub)"/>
+<text x="328" y="100" text-anchor="middle">2. 차례 획득 → 1차 chip-tool off 실행 → 실패 (타임아웃 등)</text>
+
+<rect class="y" x="25" y="128" width="150" height="36" rx="6"/>
+<text x="100" y="144" text-anchor="middle">3. 차례를 놓고</text>
+<text class="sub" x="100" y="158" text-anchor="middle">retryDelay_(0.5초) 대기</text>
+
+<path class="la" d="M782,190 H342" marker-end="url(#s-arr)"/>
+<text x="562" y="182" text-anchor="middle">4. 사용자가 켜기 요청 → issueCommandNumber → 번호 2 저장</text>
+
+<path class="lg" d="M782,226 H572" marker-end="url(#s-ok)"/>
+<text x="678" y="218" text-anchor="middle">5. 차례 획득 → chip-tool on 성공(첫 시도)</text>
+
+<rect class="g" x="710" y="242" width="145" height="28" rx="6"/>
+<text x="782" y="260" text-anchor="middle">SendOutcome::Sent</text>
+
+<path class="l" d="M100,295 H558" marker-end="url(#s-sub)"/>
+<text x="328" y="287" text-anchor="middle">6. 0.5초 대기 끝 → 재시도를 위해 chipToolMutex_ 다시 획득</text>
+
+<path class="lr" d="M565,332 H342" marker-end="url(#s-bad)"/>
+<text x="454" y="324" text-anchor="middle">7. stillWanted(): 1 == 2 ? → false (superseded)</text>
+
+<rect class="r" x="20" y="352" width="230" height="36" rx="6"/>
+<text x="135" y="368" text-anchor="middle">8. chip-tool 재실행·실패 기록 안 함</text>
+<text class="sub" x="135" y="382" text-anchor="middle">SendOutcome::Busy 반환 (PC 전원 유지)</text>
+</svg>
+</div>
+</section>
+
+<section>
+<h2>3. 코드 해설</h2>
+
+<h3>3.1 연속 실패 세기 (REQ-28)</h3>
+<p><span class="tag before">전</span><code>learning/REQ-22-해설.html</code>에 기록된 이전 방식은 1번만 실패해도 <code>mOfflineNodes</code>에 넣어 바로 오프라인(5분 대기) 처리했다.</p>
+<pre class="before"><code>// 이전 (REQ-22): 1번 실패하면 mOfflineNodes에 기록되어 5분 동안 자동 조회를 건너뜀
+const auto now = clock_.steadyNow();
+std::lock_guard&lt;std::mutex&gt; stateLock(stateMutex_);
+const auto it = mOfflineNodes.find(nodeIdText);
+return it != mOfflineNodes.end() &amp;&amp; now - it-&gt;second &lt; kOfflineRetryInterval;</code></pre>
+
+<p><span class="tag after">후</span><code>include/MatterController.hpp</code>와 <code>src/MatterController.cpp</code>에서 <code>FailureStreak</code>으로 연속 실패 횟수를 세고, 1번째 실패와 2번째 실패 이후의 대기 시간을 나눈다.</p>
+<pre class="after"><code>// include/MatterController.hpp
+static constexpr std::chrono::minutes kOfflineRetryInterval{5};
+static constexpr int kOfflineFailureCount = 2;
+static constexpr std::chrono::seconds kFirstFailureRetryInterval{30};
+
+struct FailureStreak {
+    int count = 0;
+    std::chrono::steady_clock::time_point lastFailureAt;
+    std::chrono::steady_clock::time_point lastOutputLogAt;
+};
+std::unordered_map&lt;std::string, FailureStreak&gt; mFailureStreaks;</code></pre>
+<pre class="after"><code>// src/MatterController.cpp — shouldSkipAutomaticRead / recordFailure / readDeviceState
+bool MatterController::shouldSkipAutomaticRead(const std::string&amp; nodeIdText) {
+    const auto now = clock_.steadyNow();
+    std::lock_guard&lt;std::mutex&gt; stateLock(stateMutex_);
+    const auto it = mFailureStreaks.find(nodeIdText);
+    if (it == mFailureStreaks.end()) return false;
+    const auto sinceFailure = now - it-&gt;second.lastFailureAt;
+    return it-&gt;second.count &gt;= kOfflineFailureCount ? sinceFailure &lt; kOfflineRetryInterval
+                                                    : sinceFailure &lt; kFirstFailureRetryInterval;
+}
+
+void MatterController::recordFailure(const std::string&amp; nodeIdText, bool confirmed, const std::string&amp; reason,
+                                     const std::string&amp; output) {
+    const auto now = clock_.steadyNow();
+    ...
+    {
+        std::lock_guard&lt;std::mutex&gt; stateLock(stateMutex_);
+        FailureStreak&amp; streak = mFailureStreaks[nodeIdText];
+        const bool wasOffline = streak.count &gt;= kOfflineFailureCount;
+        // 함께 줄 서 있던 자동 조회가 연달아 실패한 것은 한 번의 끊김이다. 따로 세면 첫 실패를 봐주는 뜻이 없어진다
+        if (!confirmed &amp;&amp; streak.count &gt; 0 &amp;&amp; !wasOffline &amp;&amp; now - streak.lastFailureAt &lt; kFirstFailureRetryInterval) return;
+
+        streak.count = confirmed ? kOfflineFailureCount : std::min(streak.count + 1, kOfflineFailureCount);
+        streak.lastFailureAt = now;
+        ...
+    }
+    ...
+}
+
+// readDeviceState 안: 아직 오프라인으로 확정하지 않은 실패는 "UNKNOWN"
+const auto stateAfterFailure = [&amp;] { return std::string(isConfirmedOffline(nodeIdText) ? "OFFLINE" : "UNKNOWN"); };</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>1번째 실패는 <code>count=1</code>로 적고 30초 동안 자동 조회를 쉬며 <code>"UNKNOWN"</code>을 돌려준다(<code>DeviceManager</code>는 기존 <code>ON</code>/<code>OFF</code>를 유지하고 전력 조회를 건너뛴다). 30초 뒤에도 실패하면 <code>count=2</code>가 되어 <code>"OFFLINE"</code>으로 확정되고 5분 간격으로 넘어간다. 성공하면 <code>recordSuccess</code>가 항목을 지워 0부터 다시 센다.</div>
+<div><b>왜 이렇게 했나</b><br>앱 상세 화면이 15초마다 전력을 묻고, 상태와 전력 조회가 줄 서 있다가 같이 실패할 수도 있다. <code>kFirstFailureRetryInterval</code>(30초) 쉬기 조건과 <code>recordFailure</code> 안의 30초 내 중복 무시 가드가 있어야 몇 초 사이에 2번 실패로 오해하지 않는다.</div>
+<div><b>빼면 어떻게 되나</b><br>30초 가드가 없으면 15초 주기 전력 조회나 대기 중이던 다른 조회가 연달아 실패해 1분 기다리는 효과가 사라지고 바로 <code>OFFLINE</code>이 된다. 반대로 <code>busy</code>·<code>cancelled</code>를 세면 다른 기기 페어링이나 서버 종료 때도 기기가 오프라인으로 찍힌다.</div>
+</div>
+
+<h3>3.2 재시도와 명령 번호 (REQ-29)</h3>
+<p><span class="tag before">전</span><code>docs/23_변경목록-Matter-끊김판정.md</code>에 따르면, 이전에는 켜기·끄기나 수동 새로고침이 한 번 5초를 넘기면 재시도 없이 실패(<code>SendOutcome::Unreachable</code> 또는 <code>OFFLINE</code>)로 끝났다. (<code>git show d1d5c7f:src/MatterController.cpp</code>의 <code>runChipToolCommand</code>에서 이전 코드를 볼 수 있다.)</p>
+<p><span class="tag after">후</span><code>sendOnOff</code>에서 기기별 최신 명령 번호를 발급하고, <code>runChipToolCommand</code>가 <code>RetryPolicy::Once</code>일 때 1번 다시 시도한다.</p>
+<pre class="after"><code>// src/MatterController.cpp — sendOnOff / issueCommandNumber / isLatestCommand
+SendOutcome MatterController::sendOnOff(uint64_t nodeId, uint16_t endpointId, bool turnOn) {
+    ...
+    // 끄기를 다시 보내기 전에 켜기가 들어왔다면, 늦게 나간 끄기가 방금 켠 기기(PC 전원일 수 있다)를 끄면 안 된다
+    const uint64_t commandNumber = issueCommandNumber(nodeId);
+    const std::string output = runChipToolCommand(
+        {"onoff", turnOn ? "on" : "off", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId),
+        RetryPolicy::Once, [this, nodeId, commandNumber] { return isLatestCommand(nodeId, commandNumber); });
+    if (output == kBusyMarker) return SendOutcome::Busy;
+    if (output == "OFFLINE" || output == "UNKNOWN") return SendOutcome::Unreachable;
+    return SendOutcome::Sent;
+}
+
+uint64_t MatterController::issueCommandNumber(uint64_t nodeId) {
+    std::lock_guard&lt;std::mutex&gt; stateLock(stateMutex_);
+    return mLatestCommandNumber[nodeId] = ++mLastCommandNumber;
+}
+bool MatterController::isLatestCommand(uint64_t nodeId, uint64_t commandNumber) {
+    std::lock_guard&lt;std::mutex&gt; stateLock(stateMutex_);
+    const auto it = mLatestCommandNumber.find(nodeId);
+    return it != mLatestCommandNumber.end() &amp;&amp; it-&gt;second == commandNumber;
+}</code></pre>
+<pre class="after"><code>// src/MatterController.cpp — runChipToolCommand
+const bool canRetry = retryPolicy == RetryPolicy::Once &amp;&amp; !isConfirmedOffline(deviceId);
+ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded);
+if (result.busy) return kBusyMarker;      // 기기 탓이 아니다: 실패로 세지 않는다
+if (result.cancelled) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
+std::optional&lt;std::string&gt; failure = commandFailureReason(result);
+
+if (failure &amp;&amp; canRetry) {
+    if (stillWanted &amp;&amp; !stillWanted()) return abandonForNewerCommand();
+    std::cerr &lt;&lt; "[MatterController] 기기(" &lt;&lt; deviceId &lt;&lt; ") 통신 실패, 한 번 더 시도. 사유: " &lt;&lt; *failure &lt;&lt; std::endl;
+    logFailureOutput(deviceId, result.output);
+    std::this_thread::sleep_for(retryDelay_);  // 차례(chipToolMutex_)를 놓은 상태다
+    result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded, {}, false, stillWanted);
+    if (result.superseded) return abandonForNewerCommand();
+    if (result.busy) return kBusyMarker;
+    if (result.cancelled) return "UNKNOWN";
+    failure = commandFailureReason(result);
+    if (!failure) std::cout &lt;&lt; "[MatterController] 기기(" &lt;&lt; deviceId &lt;&lt; ") 재시도 성공" &lt;&lt; std::endl;
+}
+
+if (failure) {
+    // 새 명령이 이미 성공했을 수 있다. 옛 명령의 실패로 기기를 오프라인으로 덮어쓰지 않는다
+    if (stillWanted &amp;&amp; !stillWanted()) return abandonForNewerCommand();
+    recordFailure(deviceId, canRetry, *failure, result.output);
+    return "OFFLINE";
+}</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>아직 확정 <code>OFFLINE</code>이 아닌 기기에 켜기·끄기나 수동 상태 새로고침이 실패하면(전력 조회는 제외) <code>retryDelay_</code>(기본 500ms) 뒤 1번 더 실행한다. 2번 다 실패하면 <code>confirmed=true</code>로 즉시 <code>OFFLINE</code>을 확정하고, 이미 <code>OFFLINE</code>인 기기는 재시도 없이 1번만 실행한다.</div>
+<div><b>왜 이렇게 했나</b><br>일시적 실패 뒤 1회 재시도로 제어 성공률을 높이면서, 이미 꺼진 기기마다 10초 넘게 매달리지 않게 하기 위함이다. 또한 <code>removeDeviceRegistration</code>에서 기기 삭제 시 <code>mLatestCommandNumber.erase(*foundNodeId)</code>를 호출해 삭제된 기기의 대기 중 재시도도 멈춘다.</div>
+<div><b>빼면 어떻게 되나</b><br>명령 번호 검사가 없으면 끄기가 실패한 직후 사용자가 켜기를 눌렀을 때, 켜기가 성공한 뒤 옛 끄기가 재시도되어 <b>PC 전원이 꺼질 수 있다</b>. 마지막 <code>if (failure)</code> 앞의 <code>stillWanted()</code>를 빼면 옛 명령의 뒤늦은 실패가 방금 성공한 새 명령의 상태를 <code>OFFLINE</code>으로 덮어쓴다.</div>
+</div>
+
+<h3>3.3 왜 차례를 얻은 뒤 확인하나 (동시성·락 순서)</h3>
+<p><span class="tag before">전</span>만약 재시도 대기(<code>sleep_for</code>) 직후나 <code>chipToolMutex_</code>를 기다리기 <b>전</b>에만 새 명령 여부를 확인하면, 차례를 기다리는 사이 들어온 새 명령을 놓칠 수 있다.</p>
+<p><span class="tag after">후</span><code>runChipTool</code> 안에서 <code>chipToolMutex_</code> 차례를 확보한 <b>직후</b>에 <code>stillWanted()</code>를 묻는다.</p>
+<pre class="after"><code>// src/MatterController.cpp — runChipTool
+    } else {
+        turn.lock();
+    }
+    // 차례를 기다리는 사이 바뀔 수 있으므로 반드시 차례를 얻은 뒤에 확인한다
+    if (stillWanted &amp;&amp; !stillWanted()) {
+        ChipToolOutcome superseded;
+        superseded.superseded = true;
+        return superseded;
+    }</code></pre>
+<pre class="after"><code>// include/MatterController.hpp — 락 순서 규약
+// chip-tool 실행 차례(runChipTool 안에서만). chip-tool 저장소는 잠금 없이 고정 이름 임시 파일에 써서
+// 바꿔 끼우므로 두 실행이 겹치면 서로 덮어쓴다. 위 두 락을 쥔 채 잡지 않는다.
+// 반대로 이 락을 쥔 채 stateMutex_를 잠깐 잡는 것은 된다(실행 직전 새 명령 확인)
+std::timed_mutex chipToolMutex_;</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br><code>chipToolMutex_</code>를 얻은 상태에서 <code>stillWanted()</code>(내부에서 <code>stateMutex_</code>를 잠깐 잠금)를 호출해, 내가 실행되기 직전 시점에 더 새로운 명령이 등록되어 있으면 <code>superseded = true</code>로 실행을 건너뛴다.</div>
+<div><b>왜 이렇게 했나</b><br><code>retryDelay_</code> 동안은 물론이고 다른 기기의 명령 때문에 <code>chipToolMutex_</code>를 기다리는 최대 10초(<code>kChipToolWaitLimit</code>) 사이에도 새 명령이 들어올 수 있다. 또 <code>chipToolMutex_</code>를 쥔 채 <code>stateMutex_</code>를 잡는 단방향 순서만 허용해 교착(deadlock)을 피한다.</div>
+<div><b>빼면 어떻게 되나</b><br><code>chipToolMutex_</code>를 얻기 전에만 확인하면, 대기 중에 도착해 먼저 실행된 <code>turnOn</code> 직후에 옛 <code>turnOff</code>가 이어서 실행될 수 있다. <em>(참고: <code>docs/23</code> 8절대로 처음부터 차례를 함께 기다리던 두 명령의 순서가 바뀌는 문제는 범위 밖이며, 이 장치는 재시도 때문에 생기는 역전을 막는다.)</em></div>
+</div>
+
+<h3>3.4 로그 정리 (REQ-30)</h3>
+<p><span class="tag before">전</span>제어·상태 조회 실패 시 <code>chip-tool</code>의 상세 출력(어느 단계에서 멈췄는지)을 로그에 남기지 않았고, 페어링 실패용 <code>logTail</code>만 있었다.</p>
+<p><span class="tag after">후</span><code>failureOutputForLog</code>가 끝 4KiB에서 색상 코드·제어문자를 지우고 줄마다 태그를 붙이며, <code>recordFailure</code>가 1시간 간격 제한으로 출력한다.</p>
+<pre class="after"><code>// src/MatterController.cpp — failureOutputForLog
+std::string MatterController::failureOutputForLog(const std::string&amp; output) {
+    std::string tail = output;
+    if (output.size() &gt; kFailureLogTailBytes) {
+        tail = output.substr(output.size() - kFailureLogTailBytes);
+        // 첫 줄은 중간에서 잘렸으므로 버린다(색상 코드나 글자 조각이 남지 않게)
+        const std::size_t firstLineEnd = tail.find('\n');
+        if (firstLineEnd != std::string::npos &amp;&amp; firstLineEnd + 1 &lt; tail.size()) tail.erase(0, firstLineEnd + 1);
+    }
+    std::ostringstream formatted;
+    std::istringstream lines(tail);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::string plain;
+        for (std::size_t i = 0; i &lt; line.size(); ++i) {
+            if (line[i] == '\033' &amp;&amp; i + 1 &lt; line.size() &amp;&amp; line[i + 1] == '[') {
+                // 색상 코드: ESC [ 숫자·세미콜론 … 끝 글자(0x40~0x7E)
+                i += 2;
+                while (i &lt; line.size() &amp;&amp; (line[i] &lt; 0x40 || line[i] &gt; 0x7E)) ++i;
+                continue;
+            }
+            if (line[i] != '\r') plain += line[i] == '\t' ? ' ' : line[i];
+        }
+        if (plain.empty()) continue;
+        // 줄마다 태그를 붙여, 기기가 보낸 글자가 서버의 다른 로그 줄처럼 보이지 않게 한다
+        formatted &lt;&lt; "[MatterController]   | " &lt;&lt; RequestValidation::sanitizeForLog(plain, plain.size()) &lt;&lt; "\n";
+    }
+    return formatted.str();
+}</code></pre>
+<pre class="after"><code>// src/MatterController.cpp — recordFailure 안의 로그 빈도 제한
+// 계속 꺼진 기기가 재확인 때마다 로그를 채우지 않게 한다
+shouldLogOutput = !output.empty() &amp;&amp; (isFirstFailure || becameOffline || now - streak.lastOutputLogAt &gt;= kFailureOutputLogInterval);
+if (shouldLogOutput) streak.lastOutputLogAt = now;</code></pre>
+<div class="wwb">
+<div><b>무엇을 하나</b><br>출력 끝 4096바이트(<code>kFailureLogTailBytes</code>)만 잘라 불완전한 첫 줄과 ANSI 색상 코드(<code>\033[...m</code>), 제어문자(<code>\r</code>, 벨 문자 등)를 제거하고 모든 줄 앞에 <code>[MatterController]   | </code>를 붙인다. 1차 실패·오프라인 전환·재시도 전 실패에 남기고, 계속 꺼진 기기는 1시간(<code>kFailureOutputLogInterval</code>)에 1번만 남긴다.</div>
+<div><b>왜 이렇게 했나</b><br>실제 타임아웃 때 <code>chip-tool</code>이 어느 단계에서 멈췄는지 읽으려면 출력이 필요하지만, 5분마다 통째로 남기면 로그가 커지고 색상 코드·개행 문자로 서버 로그와 섞여 보일 수 있기 때문이다. 또한 <code>"1번 실패, 다시 확인 예정"</code>과 <code>"1번 실패 뒤 회복"</code> 줄로 복구 효과를 셀 수 있다.</div>
+<div><b>빼면 어떻게 되나</b><br>색상·제어문자 제거와 줄 접두사를 빼면 로그 파일에 제어 시퀀스가 섞이거나 외부 문자열이 서버 자체 로그 줄처럼 위장될 수 있다. 1시간 제한을 빼면 하루 종일 꺼진 기기가 5분마다 최대 4KiB씩 로그를 채운다.</div>
+</div>
+</section>
+
+<section>
+<h2>4. 용어 풀이</h2>
+<ul>
+<li><b>연속 실패 추적 (<code>FailureStreak</code>)</b>: 기기(노드 번호 문자열)별로 연속 실패 횟수(<code>count</code>), 마지막 실패 시각(<code>lastFailureAt</code>), 마지막 상세 출력 로그 시각(<code>lastOutputLogAt</code>)을 함께 저장하는 구조체.</li>
+<li><b>쿨다운 (<code>kFirstFailureRetryInterval</code> · <code>kOfflineRetryInterval</code>)</b>: 첫 실패 뒤에는 30초, 오프라인 확정 뒤에는 5분 동안 자동 조회를 건너뛰어 짧은 주기 호출에 실패가 누적되지 않게 하는 대기 간격.</li>
+<li><b>명령 번호 (<code>commandNumber</code>) · <code>superseded</code></b>: 기기별 켜기/끄기 요청마다 증가하는 번호를 매겨, 재시도 전에 더 새로운 명령이 들어오면 이전 명령을 "새 명령에 밀림(<code>superseded</code>)"으로 취소하는 장치.</li>
+<li><b>락 순서 (Lock Ordering)</b>: 교착을 피하기 위해 뮤텍스 획득 방향을 고정하는 규칙. 여기서는 <code>chipToolMutex_</code>를 잡은 뒤 <code>stateMutex_</code>를 잠깐 잡는 것만 허용하고 반대는 금지한다.</li>
+<li><b>ANSI 색상 코드 · 로그 새니타이징</b>: 터미널 색상을 바꾸는 <code>ESC[</code>(<code>\033[</code>) 시퀀스와 제어문자를 제거하고 줄마다 접두사를 붙여 깨진 출력이나 로그 위조를 막는 처리.</li>
+</ul>
+</section>
+
+<section>
+<h2>5. 이해도 질문</h2>
+<div class="q">Q1. 앱의 상세 화면이 15초마다 전력을 조회하는 상황에서, 만약 <code>kFirstFailureRetryInterval</code>(30초)과 <code>recordFailure</code>의 30초 내 중복 무시 조건이 없다면 1번의 짧은 끊김은 어떻게 처리될까?</div>
+<div class="q">Q2. <code>runChipToolCommand</code>가 재시도 전 <code>retryDelay_</code>(0.5초)를 쉴 때 <code>chipToolMutex_</code>를 쥐고 있지 않고 놓아두는 이유는 무엇일까? (<code>kChipToolWaitLimit</code> 10초와 연결해 생각해 보자.)</div>
+<div class="q">Q3. 이미 <code>OFFLINE</code>으로 확정된 기기에는 켜기·끄기를 재시도하지 않는데(<code>canRetry == false</code>), 그럼에도 <code>runChipToolCommand</code> 끝의 <code>if (failure)</code> 블록에서 <code>stillWanted()</code>를 한 번 더 확인하는 이유는 무엇일까?</div>
+</section>
+
+<section>
+<h2>6. 응용 실습</h2>
+<div class="warn"><b>작업 위치 · 안전 주의</b>: 아래 실습은 반드시 <b>새 브랜치나 <code>learning/exercise-&lt;이름&gt;/</code> 사본</b>에서 진행한다. <b>실제 기기로 켜기·끄기를 시험하지 마라(플러그에 연결된 PC 전원이 꺼질 수 있다).</b> 모든 검증은 <code>FakeChipToolRunner</code>와 <code>FakeClock</code> 시험으로만 수행한다.</div>
+
+<h3>실습 1. 상태 1회 실패 뒤 30초 경과 전후 동작 검증 테스트 추가하기</h3>
+<p><b>목표</b>: <code>FakeChipToolRunner</code>와 <code>FakeClock</code>을 사용해, <code>SN-2</code>의 자동 상태 조회가 1번 실패한 뒤 29초째에는 <code>chip-tool</code>을 실행하지 않고 <code>"UNKNOWN"</code>을 돌려주며, 1초를 더 진행해 성공시키면 <code>"OFF"</code>로 회복해 다음 실패가 다시 1회째로 처리됨을 검증하는 테스트를 작성한다.</p>
+<p><b>고칠 파일</b>: 새 브랜치 또는 <code>learning/exercise-matter-retry/</code> 사본의 <code>tests/integration/MatterControllerTest.cpp</code>.</p>
+<p><b>완료 기준</b>: <code>FakeChipToolRunner</code> 호출 횟수(<code>runner.callsSnapshot().size()</code>)가 29초째에 늘지 않고, 회복 후 다시 실패했을 때 즉시 <code>"OFFLINE"</code>이 아니라 <code>"UNKNOWN"</code>이 반환되는지 단언(<code>EXPECT_EQ</code>)이 통과한다.</p>
+<details><summary>힌트</summary><p>기존 <code>AutomaticReadRequiresTwoConsecutiveFailuresWithCooldown</code>과 <code>AutomaticReadSuccessResetsFailureStreak</code>를 참고해 <code>SN-2</code>를 대상으로 <code>clock.advance(MatterController::kFirstFailureRetryInterval - 1s)</code>와 <code>clock.advance(1s)</code>를 나눠 호출하면 된다.</p></details>
+<details><summary>정답 예시</summary><pre><code>TEST_F(MatterControllerTest, ExerciseSn2CooldownAndRecoveryReset) {
+    runner.respond = [](const std::vector&lt;std::string&gt;&amp;) { return FakeChipToolOutput::timeout(); };
+
+    EXPECT_EQ(controller-&gt;readDeviceState("SN-2", false), "UNKNOWN");
+    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval - 1s);
+    EXPECT_EQ(controller-&gt;readDeviceState("SN-2", false), "UNKNOWN");
+    EXPECT_EQ(runner.callsSnapshot().size(), 1u);  // 30초 미만: 실행 0회 추가
+
+    clock.advance(1s);
+    runner.respond = [](const std::vector&lt;std::string&gt;&amp;) { return FakeChipToolOutput::ok("Data = false"); };
+    EXPECT_EQ(controller-&gt;readDeviceState("SN-2", false), "OFF");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+
+    // 회복 후 다시 실패하면 1회째부터 다시 센다
+    runner.respond = [](const std::vector&lt;std::string&gt;&amp;) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller-&gt;readDeviceState("SN-2", false), "UNKNOWN");
+    EXPECT_EQ(runner.callsSnapshot().size(), 3u);
+}</code></pre></details>
+
+<h3>실습 2. <code>FakeChipToolRunner</code>로 "다른 기기 명령은 재시도를 취소하지 않음" 확인하기</h3>
+<p><b>목표</b>: <code>SN-1</code>의 끄기 재시도 대기(<code>retryDelay_</code>) 사이에 <b>같은 기기(<code>SN-1</code>)</b>가 아니라 <b>다른 기기(<code>SN-2</code>)</b>의 켜기가 실행되더라도 <code>SN-1</code>의 끄기 재시도는 취소되지 않고 정상 완료됨을 검증한다.</p>
+<p><b>고칠 파일</b>: 새 브랜치 또는 <code>learning/exercise-per-device-cmd/</code> 사본의 <code>tests/integration/MatterControllerTest.cpp</code>.</p>
+<p><b>완료 기준</b>: 실제 기기 없이 <code>FakeChipToolRunner</code>로 <code>SN-2</code> 켜기가 <code>SendOutcome::Sent</code>를, <code>SN-1</code> 끄기 재시도도 <code>SendOutcome::Sent</code>를 반환하고 총 호출 수가 3회임을 검증한다.</p>
+<details><summary>힌트</summary><p><code>MatterController</code> 생성자의 마지막 인자 <code>retryDelay</code>를 <code>300ms</code>로 주면 1차 실패 뒤 재시도 전 대기 틈을 만들 수 있다. <code>std::promise</code>로 1차 <code>onoff off 101</code> 시도가 끝난 시점을 잡은 뒤 다른 기기(<code>SN-2</code>) 명령을 호출해 보자. (<code>tests/integration/MatterControllerTest.cpp</code>의 <code>CommandForOtherDeviceDoesNotCancelRetry</code>와 같은 구조다.)</p></details>
+<details><summary>정답 예시</summary><pre><code>// CommandForOtherDeviceDoesNotCancelRetry 핵심 골격 (FakeChipToolRunner만 사용)
+MatterController slowRetry(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_,
+                           MatterController::kChipToolWaitLimit, 300ms);
+ASSERT_TRUE(slowRetry.Initialize());
+
+std::promise&lt;void&gt; firstOffAttemptStarted;
+std::atomic&lt;int&gt; sn1OffCount{0};
+runner.respond = [&amp;](const std::vector&lt;std::string&gt;&amp; sub) {
+    if (startsWith(sub, {"onoff", "off", "101"})) {
+        if (++sn1OffCount == 1) {
+            firstOffAttemptStarted.set_value();
+            return FakeChipToolOutput::timeout();
+        }
+        return FakeChipToolOutput::ok("");
+    }
+    return FakeChipToolOutput::ok("");
+};
+
+auto offResult = std::async(std::launch::async, [&amp;] {
+    return slowRetry.trySendCommand("SN-1", DeviceCommand::turnOff());
+});
+firstOffAttemptStarted.get_future().wait();
+while (runner.running.load() &gt; 0) std::this_thread::yield();
+
+EXPECT_EQ(slowRetry.trySendCommand("SN-2", DeviceCommand::turnOn()), SendOutcome::Sent);
+EXPECT_EQ(offResult.get(), SendOutcome::Sent);
+EXPECT_EQ(sn1OffCount.load(), 2);
+EXPECT_EQ(runner.callsSnapshot().size(), 3u);</code></pre></details>
+</section>
+</main>
+</body>
+</html>
