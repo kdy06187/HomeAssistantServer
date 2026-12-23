@@ -38,6 +38,8 @@ cd build && ./HomeAssistantCore
 ### MatterController
 - chip-tool은 `ChipToolRunner`(`ProcessChipToolRunner`)로만, **한 번에 하나만** 실행합니다(`chipToolMutex_`: chip-tool 저장소가 잠금 없이 고정 이름 임시 파일로 쓰기 때문). 대기 정책은 호출 때 명시합니다(`ChipToolWait`): `UntilFree`(페어링·시리얼·등록 거절 unpair)는 끝까지, `Bounded`(제어·상태·전력·E4 unpair)는 긴 명령이 돌면 바로, 짧은 명령끼리는 10초까지 기다린 뒤 `busy`(오프라인·상태 변경 없음, E2 502·E4 `unpaired:false`). 실행: 셸 없이 fork+execv, 인자 배열(`str:` 접두사), 새 프로세스 그룹, 제한 시간(제어·상태·전력 5초, 시리얼·unpair 10초, 페어링 180초) 뒤 SIGTERM→SIGKILL, 출력 1MiB 상한, 비밀값(SSID·비밀번호·설정 코드·PIN, 4바이트 이상) 마스킹(잘린 출력은 끝 정리 뒤 마스킹), 페어링 실패 로그는 끝 4KiB만.
 - 성공 판정은 **종료 코드 0 + 출력 성공 문구**(실기 2026-11-20에서 모든 명령이 성공 때 0 확인).
+- 오프라인 판정: 자동 조회가 연속 2번 실패해야 `OFFLINE`(첫 실패는 `UNKNOWN`으로 저장 상태 유지, 30초 쉼 / 확정 뒤 5분 간격). 상태·전력 실패는 합쳐 세고, 성공하면 0으로 되돌린다. busy·취소는 세지 않는다.
+- 켜기·끄기·수동 새로고침은 실패하면 차례를 놓고 0.5초 뒤 1번만 재시도(이미 `OFFLINE`이면 안 함). 켜기·끄기 재시도는 차례를 얻은 뒤 명령 번호를 확인해 더 새 명령이 있으면 보내지 않는다(PC 전원 보호, `busy`로 502).
 - 시리얼↔nodeId는 `config/registered_devices.txt`(`serial,nodeId`, 임시 파일+fsync+rename). chip-tool 저장소(fabric 키·KVS)는 모든 실행에 `--storage-directory ../config/chip-tool`(0700, 시작 때 생성)로 넘깁니다. `/tmp`는 tmpfs라 재부팅하면 지워지므로 쓰지 않습니다(SDK 고정 플랫폼 ini 3개만 `/tmp`에 남음).
 
 ### TCP
