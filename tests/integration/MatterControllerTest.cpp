@@ -87,7 +87,8 @@ protected:
         configPath_ = (dir_ / "registered_devices.txt").string();
         std::ofstream(configPath_) << "SN-1,101\nSN-2,102\n";
         storagePath_ = (dir_ / "chip-tool").string();
-        controller = std::make_unique<MatterController>(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_);
+        controller = std::make_unique<MatterController>(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_,
+                                                        MatterController::kChipToolWaitLimit, 1ms);
         ASSERT_TRUE(controller->Initialize());
     }
     void TearDown() override {
@@ -132,7 +133,7 @@ TEST_F(MatterControllerTest, ControlFailureMarksOfflineAndAutomaticReadIsSkipped
     EXPECT_FALSE(controller->sendCommand("SN-1", DeviceCommand::turnOff()));
 
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");  // 오프라인 명부 → chip-tool 생략
-    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 
     runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::ok("Data = true"); };
     EXPECT_EQ(controller->readDeviceState("SN-1", true), "ON");  // 수동 새로고침은 실행, 온라인 복구
@@ -143,24 +144,28 @@ TEST_F(MatterControllerTest, ControlFailureMarksOfflineAndAutomaticReadIsSkipped
 TEST_F(MatterControllerTest, OfflineDeviceIsRetriedAutomaticallyAfterInterval) {
     const auto interval = MatterController::kOfflineRetryInterval;
     runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
-    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
     ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    ASSERT_EQ(runner.callsSnapshot().size(), 2u);
 
     clock.advance(interval - 1s);
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
-    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 
     clock.advance(1s);  // 간격이 찼다: 다시 시도하지만 또 실패
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
-    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+    EXPECT_EQ(runner.callsSnapshot().size(), 3u);
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
-    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+    EXPECT_EQ(runner.callsSnapshot().size(), 3u);
 
     runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::ok("Data = true"); };
     clock.advance(interval);
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");  // 복구 뒤에는 매번 읽는다
-    EXPECT_EQ(runner.callsSnapshot().size(), 4u);
+    EXPECT_EQ(runner.callsSnapshot().size(), 5u);
 }
 
 // 한 기기의 실패가 다른 기기의 자동 조회를 막지 않는다
@@ -168,9 +173,9 @@ TEST_F(MatterControllerTest, OfflineRetryIsTrackedPerDevice) {
     runner.respond = [](const std::vector<std::string>& sub) {
         return sub.size() > 3 && sub[3] == "101" ? FakeChipToolOutput::timeout() : FakeChipToolOutput::ok("Data = false");
     };
-    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
     EXPECT_EQ(controller->readDeviceState("SN-2", false), "OFF");
-    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
     EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 }
 
@@ -703,7 +708,7 @@ TEST_F(MatterControllerTest, TimeoutOrAbnormalExitIsFailureEvenWithSuccessMarker
     runner.respond = [](const std::vector<std::string>&) { return ProcessResult{128 + 15, "CHIP_NO_ERROR", true, false, false}; };
     EXPECT_FALSE(controller->sendCommand("SN-1", DeviceCommand::turnOn()));
     EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");  // 오프라인 명부에 들어감(실행 생략)
-    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
 
     runner.respond = [](const std::vector<std::string>&) { return ProcessResult{1, "CHIP_NO_ERROR\nData = true", false, false, false}; };
     EXPECT_EQ(controller->readDeviceState("SN-2", true), "OFFLINE");
@@ -1162,6 +1167,370 @@ TEST_F(CommissionRollbackTest, DatabaseFailureOnReRegistrationKeepsPreviousDevic
     Device device;
     ASSERT_TRUE(manager.getDevice("A", device));
     EXPECT_EQ(device.name, "old name");
+}
+
+// ---- 자동 확인 연속 실패·재시도·실패 출력 로그 ----
+
+TEST_F(MatterControllerTest, AutomaticReadRequiresTwoConsecutiveFailuresWithCooldown) {
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
+    ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval - 1s);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
+    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(1s);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+}
+
+TEST_F(MatterControllerTest, AutomaticReadSuccessResetsFailureStreak) {
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
+    ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval);
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::ok("Data = true"); };
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+    ASSERT_EQ(runner.callsSnapshot().size(), 2u);
+
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
+    EXPECT_EQ(runner.callsSnapshot().size(), 3u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 4u);
+}
+
+TEST_F(MatterControllerTest, StateAndEnergyFailuresCombineIntoOfflineStreak) {
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "UNKNOWN");
+    ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval);
+    EXPECT_EQ(controller->readEnergy("SN-1").error.code, ErrorCode::DeviceUnreachable);
+    ASSERT_EQ(runner.callsSnapshot().size(), 2u);
+
+    // 전력 실패로 이미 오프라인이 확정돼 다음 자동 상태 조회는 실행하지 않는다
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+}
+
+TEST_F(MatterControllerTest, CancelledAndBusyDoNotCountTowardOfflineStreak) {
+    DeadlockWatchdog watchdog(10s);
+    MatterController quick(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_, 50ms, 1ms);
+    ASSERT_TRUE(quick.Initialize());
+
+    // 1회 실패 뒤 취소는 연속 실패로 세지 않는다
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(quick.readDeviceState("SN-1", false), "UNKNOWN");
+    ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval);
+    runner.respond = [](const std::vector<std::string>&) { return ProcessResult{-1, "", false, true, false}; };
+    EXPECT_EQ(quick.readDeviceState("SN-1", false), "UNKNOWN");
+    ASSERT_EQ(runner.callsSnapshot().size(), 2u);
+
+    // 다른 기기 실행 중 차례를 못 얻은(busy) 자동 조회도 연속 실패로 세지 않는다
+    std::promise<void> releaseBlocker;
+    std::shared_future<void> blockerReleased = releaseBlocker.get_future().share();
+    runner.respond = [blockerReleased](const std::vector<std::string>& sub) {
+        if (startsWith(sub, {"onoff", "read", "on-off", "102"})) {
+            blockerReleased.wait();
+            return FakeChipToolOutput::ok("Data = true");
+        }
+        return FakeChipToolOutput::timeout();
+    };
+    auto blocker = std::async(std::launch::async, [&] { return quick.readDeviceState("SN-2", true); });
+    while (runner.running.load() == 0) std::this_thread::sleep_for(1ms);
+
+    EXPECT_EQ(quick.readDeviceState("SN-1", false), "UNKNOWN");
+    releaseBlocker.set_value();
+    EXPECT_EQ(blocker.get(), "ON");
+
+    // 취소·busy 모두 세지 않았으므로 오프라인 확정이 아니고, 성공하면 바로 복구된다
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::ok("Data = true"); };
+    EXPECT_EQ(quick.readDeviceState("SN-1", false), "ON");
+}
+
+TEST_F(MatterControllerTest, ManualRefreshRetriesOnceAndSkipsRetryWhenAlreadyOffline) {
+    int attempts = 0;
+    runner.respond = [&](const std::vector<std::string>&) {
+        return ++attempts == 1 ? FakeChipToolOutput::timeout() : FakeChipToolOutput::ok("Data = true");
+    };
+    EXPECT_EQ(controller->readDeviceState("SN-1", true), "ON");
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller->readDeviceState("SN-1", true), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 4u);
+
+    // 이미 오프라인이면 재시도 없이 1번만 묻는다
+    EXPECT_EQ(controller->readDeviceState("SN-1", true), "OFFLINE");
+    EXPECT_EQ(runner.callsSnapshot().size(), 5u);
+}
+
+TEST_F(MatterControllerTest, ControlRetriesOnceAndRespectsOfflineAndCancel) {
+    int attempts = 0;
+    runner.respond = [&](const std::vector<std::string>&) {
+        return ++attempts == 1 ? FakeChipToolOutput::timeout() : FakeChipToolOutput::ok("");
+    };
+    EXPECT_EQ(controller->trySendCommand("SN-1", DeviceCommand::turnOn()), SendOutcome::Sent);
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    EXPECT_EQ(controller->trySendCommand("SN-1", DeviceCommand::turnOff()), SendOutcome::Unreachable);
+    EXPECT_EQ(runner.callsSnapshot().size(), 4u);
+
+    // 이미 오프라인이면 재시도 없이 1번만 실행한다
+    EXPECT_EQ(controller->trySendCommand("SN-1", DeviceCommand::turnOn()), SendOutcome::Unreachable);
+    EXPECT_EQ(runner.callsSnapshot().size(), 5u);
+
+    // 취소는 재시도하지 않는다
+    runner.respond = [](const std::vector<std::string>&) { return ProcessResult{-1, "", false, true, false}; };
+    EXPECT_EQ(controller->trySendCommand("SN-2", DeviceCommand::turnOff()), SendOutcome::Unreachable);
+    EXPECT_EQ(runner.callsSnapshot().size(), 6u);
+}
+
+// 끄기 첫 시도가 실패한 뒤 재시도 전에 켜기가 끼어들면 옛 끄기는 포기하고 다시 보내지 않는다
+TEST_F(MatterControllerTest, NewerOnCommandCancelsRetryOfFailedOffCommand) {
+    DeadlockWatchdog watchdog(10s);
+    MatterController slowRetry(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_,
+                               MatterController::kChipToolWaitLimit, 300ms);
+    ASSERT_TRUE(slowRetry.Initialize());
+
+    std::promise<void> firstOffAttemptStarted;
+    std::atomic<bool> notified{false};
+    runner.respond = [&](const std::vector<std::string>& sub) {
+        if (startsWith(sub, {"onoff", "off", "101"})) {
+            if (!notified.exchange(true)) firstOffAttemptStarted.set_value();
+            return FakeChipToolOutput::timeout();
+        }
+        return FakeChipToolOutput::ok("");
+    };
+
+    auto offResult = std::async(std::launch::async, [&] {
+        return slowRetry.trySendCommand("SN-1", DeviceCommand::turnOff());
+    });
+    firstOffAttemptStarted.get_future().wait();
+    // 첫 끄기 호출이 러너에서 빠져나온 뒤(재시도 대기 진입) 다른 스레드에서 켜기를 보낸다
+    while (runner.running.load() > 0) std::this_thread::yield();
+
+    EXPECT_EQ(slowRetry.trySendCommand("SN-1", DeviceCommand::turnOn()), SendOutcome::Sent);
+    EXPECT_EQ(offResult.get(), SendOutcome::Busy);
+
+    const auto calls = subcommands();
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_TRUE(startsWith(calls[0], {"onoff", "off", "101"}));
+    EXPECT_TRUE(startsWith(calls.back(), {"onoff", "on", "101"}));
+}
+
+// 이미 오프라인이라 한 번만 보낸 끄기가 실패해도, 그사이 들어온 켜기의 성공을 오프라인으로 덮어쓰지 않는다
+TEST_F(MatterControllerTest, LateFailureOfOldCommandDoesNotOverwriteNewerSuccess) {
+    DeadlockWatchdog watchdog(10s);
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+    ASSERT_EQ(controller->readDeviceState("SN-1", true), "OFFLINE");
+
+    std::future<SendOutcome> onResult;
+    runner.respond = [&](const std::vector<std::string>& sub) {
+        if (startsWith(sub, {"onoff", "off"})) {
+            onResult = std::async(std::launch::async, [&] { return controller->trySendCommand("SN-1", DeviceCommand::turnOn()); });
+            std::this_thread::sleep_for(300ms);  // 켜기가 차례를 기다리기 시작할 시간
+            return FakeChipToolOutput::timeout();
+        }
+        return FakeChipToolOutput::ok("Data = true");
+    };
+    EXPECT_EQ(controller->trySendCommand("SN-1", DeviceCommand::turnOff()), SendOutcome::Busy);
+    EXPECT_EQ(onResult.get(), SendOutcome::Sent);
+    EXPECT_EQ(controller->readDeviceState("SN-1", false), "ON");
+}
+
+TEST_F(MatterControllerTest, CommandForOtherDeviceDoesNotCancelRetry) {
+    DeadlockWatchdog watchdog(10s);
+    MatterController slowRetry(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_,
+                               MatterController::kChipToolWaitLimit, 300ms);
+    ASSERT_TRUE(slowRetry.Initialize());
+
+    std::promise<void> firstOffAttemptStarted;
+    std::atomic<int> sn1OffCount{0};
+    runner.respond = [&](const std::vector<std::string>& sub) {
+        if (startsWith(sub, {"onoff", "off", "101"})) {
+            if (++sn1OffCount == 1) {
+                firstOffAttemptStarted.set_value();
+                return FakeChipToolOutput::timeout();
+            }
+            return FakeChipToolOutput::ok("");
+        }
+        return FakeChipToolOutput::ok("");
+    };
+
+    auto offResult = std::async(std::launch::async, [&] {
+        return slowRetry.trySendCommand("SN-1", DeviceCommand::turnOff());
+    });
+    firstOffAttemptStarted.get_future().wait();
+    while (runner.running.load() > 0) std::this_thread::yield();
+
+    EXPECT_EQ(slowRetry.trySendCommand("SN-2", DeviceCommand::turnOn()), SendOutcome::Sent);
+    EXPECT_EQ(offResult.get(), SendOutcome::Sent);
+    EXPECT_EQ(sn1OffCount.load(), 2);
+    EXPECT_EQ(runner.callsSnapshot().size(), 3u);
+}
+
+class MatterHealthCheckFlowTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        dir_ = fs::temp_directory_path() /
+               (std::string("hac_matter_health_test_") + std::to_string(::getpid()) + "_" +
+                ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(dir_);
+        fs::create_directories(dir_);
+        configPath_ = (dir_ / "registered_devices.txt").string();
+        std::ofstream(configPath_) << "SN-1,101\n";
+        storagePath_ = (dir_ / "chip-tool").string();
+        ASSERT_TRUE(database.init(":memory:"));
+        controller = std::make_unique<MatterController>(runner, fakePinParser, clock, kChipTool, configPath_, storagePath_,
+                                                        MatterController::kChipToolWaitLimit, 1ms);
+        ASSERT_TRUE(controller->Initialize());
+        manager.registerDriver(ProtocolType::MATTER, controller.get());
+        ASSERT_TRUE(manager.addDevice("SN-1", "plug", ProtocolType::MATTER, {}));
+    }
+    void TearDown() override {
+        controller.reset();
+        database.close();
+        fs::remove_all(dir_);
+    }
+
+    fs::path dir_;
+    std::string configPath_;
+    std::string storagePath_;
+    FakeChipToolRunner runner;
+    FakeClock clock;
+    DatabaseManager database;
+    DriverManager deviceDrivers;
+    DelayedCommandScheduler scheduler{clock};
+    DeviceManager manager{database, deviceDrivers, scheduler, clock};
+    std::unique_ptr<MatterController> controller;
+};
+
+TEST_F(MatterHealthCheckFlowTest, FirstFailureKeepsOnStateAndSecondFailureAfterMinuteMarksOffline) {
+    ASSERT_TRUE(manager.updateDeviceState("SN-1", "ON"));
+    runner.respond = [](const std::vector<std::string>&) { return FakeChipToolOutput::timeout(); };
+
+    manager.runHealthCheck();
+
+    Device device;
+    ASSERT_TRUE(manager.getDevice("SN-1", device));
+    EXPECT_EQ(device.state, "ON");
+    EXPECT_FALSE(device.offlineSince.has_value());
+    EXPECT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(60s);
+    manager.runHealthCheck();
+
+    ASSERT_TRUE(manager.getDevice("SN-1", device));
+    EXPECT_EQ(device.state, "OFFLINE");
+    ASSERT_TRUE(device.offlineSince.has_value());
+    EXPECT_EQ(*device.offlineSince, clock.utcNow());
+    EXPECT_EQ(runner.callsSnapshot().size(), 2u);
+}
+
+TEST_F(MatterControllerTest, FailureOutputForLogKeepsTailStripsAnsiAndControlCharsAndPrefixesLines) {
+    std::string raw = "HEAD_MARKER\n";
+    for (int i = 0; i < 120; ++i) raw += std::string(40, 'x') + "\n";
+    raw += "\033[1;31m[CHIP]\033[0m CASE failed\r\n";
+    raw += std::string("detail") + '\x07' + '\x01' + '\x7f' + "end\tvalue\n";
+    raw += "TAIL_MARKER\n";
+
+    const std::string formatted = MatterController::failureOutputForLog(raw);
+
+    EXPECT_EQ(formatted.find("HEAD_MARKER"), std::string::npos);
+    EXPECT_NE(formatted.find("TAIL_MARKER"), std::string::npos);
+    EXPECT_NE(formatted.find("[CHIP] CASE failed"), std::string::npos);
+    EXPECT_EQ(formatted.find('\033'), std::string::npos);
+    EXPECT_EQ(formatted.find("[1;31m"), std::string::npos);
+    EXPECT_EQ(formatted.find("[0m"), std::string::npos);
+
+    const std::string prefix = "[MatterController]   | ";
+    std::istringstream lines(formatted);
+    std::string line;
+    std::size_t lineCount = 0;
+    std::size_t contentBytes = 0;
+    while (std::getline(lines, line)) {
+        ++lineCount;
+        ASSERT_GE(line.size(), prefix.size()) << line;
+        EXPECT_EQ(line.compare(0, prefix.size(), prefix), 0) << line;
+        for (char ch : line) {
+            const unsigned char byte = static_cast<unsigned char>(ch);
+            EXPECT_GE(byte, 0x20u) << line;
+            EXPECT_NE(byte, 0x7fu) << line;
+        }
+        contentBytes += (line.size() - prefix.size()) + 1;
+    }
+    EXPECT_GT(lineCount, 0u);
+    EXPECT_LE(contentBytes, MatterController::kFailureLogTailBytes);
+}
+
+TEST_F(MatterControllerTest, FailureOutputForLogKeepsSingleLongLineAndDropsColorOnlyOutput) {
+    const std::string longLine = std::string(MatterController::kFailureLogTailBytes * 2, 'x') + "\n";
+    EXPECT_NE(MatterController::failureOutputForLog(longLine).find("xxxx"), std::string::npos);
+    EXPECT_TRUE(MatterController::failureOutputForLog("\033[0m\r\n").empty());
+    EXPECT_TRUE(MatterController::failureOutputForLog("").empty());
+}
+
+TEST_F(MatterControllerTest, RecoveredCommandStillLogsFirstFailureOutput) {
+    int attempts = 0;
+    runner.respond = [&](const std::vector<std::string>&) {
+        return ++attempts == 1 ? ProcessResult{1, "FIRST_ATTEMPT_DETAIL", false, false, false} : FakeChipToolOutput::ok("");
+    };
+    testing::internal::CaptureStderr();
+    const SendOutcome outcome = controller->trySendCommand("SN-1", DeviceCommand::turnOn());
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(outcome, SendOutcome::Sent);
+    EXPECT_NE(log.find("FIRST_ATTEMPT_DETAIL"), std::string::npos) << log;
+}
+
+TEST_F(MatterControllerTest, ContinuedOfflineLogsFailureOutputOnlyOncePerHour) {
+    const std::string detail = "CASE_SESSION_TIMEOUT_DETAIL";
+    runner.respond = [&](const std::vector<std::string>&) { return ProcessResult{1, detail, false, false, false}; };
+
+    auto captureAutoRead = [&] {
+        testing::internal::CaptureStderr();
+        const std::string state = controller->readDeviceState("SN-1", false);
+        return std::make_pair(state, testing::internal::GetCapturedStderr());
+    };
+
+    const auto first = captureAutoRead();
+    EXPECT_EQ(first.first, "UNKNOWN");
+    EXPECT_NE(first.second.find(detail), std::string::npos) << first.second;
+    ASSERT_EQ(runner.callsSnapshot().size(), 1u);
+
+    clock.advance(MatterController::kFirstFailureRetryInterval);
+    const auto second = captureAutoRead();
+    EXPECT_EQ(second.first, "OFFLINE");
+    EXPECT_NE(second.second.find(detail), std::string::npos) << second.second;
+    ASSERT_EQ(runner.callsSnapshot().size(), 2u);
+
+    // 1시간이 지나기 전의 오프라인 재확인은 실행되지만 출력을 다시 남기지 않는다
+    clock.advance(MatterController::kFailureOutputLogInterval - MatterController::kOfflineRetryInterval);
+    const auto withinHour = captureAutoRead();
+    EXPECT_EQ(withinHour.first, "OFFLINE");
+    EXPECT_EQ(withinHour.second.find(detail), std::string::npos) << withinHour.second;
+    ASSERT_EQ(runner.callsSnapshot().size(), 3u);
+
+    clock.advance(MatterController::kOfflineRetryInterval);
+    const auto afterHour = captureAutoRead();
+    EXPECT_EQ(afterHour.first, "OFFLINE");
+    EXPECT_NE(afterHour.second.find(detail), std::string::npos) << afterHour.second;
+    ASSERT_EQ(runner.callsSnapshot().size(), 4u);
+
+    clock.advance(MatterController::kOfflineRetryInterval);
+    const auto afterSecondLog = captureAutoRead();
+    EXPECT_EQ(afterSecondLog.first, "OFFLINE");
+    EXPECT_EQ(afterSecondLog.second.find(detail), std::string::npos) << afterSecondLog.second;
+    EXPECT_EQ(runner.callsSnapshot().size(), 5u);
 }
 
 }  // namespace
