@@ -22,13 +22,15 @@
 
 MatterController::MatterController(ChipToolRunner& runner, SetupPinParser parseSetupPin, const Clock& clock,
                                    std::string chipToolPath, std::string configFilePath,
-                                   std::string storageDirectory, std::chrono::milliseconds chipToolWaitLimit)
+                                   std::string storageDirectory, std::chrono::milliseconds chipToolWaitLimit,
+                                   std::chrono::milliseconds retryDelay)
     : mChipToolPath(std::move(chipToolPath)),
       mRunner(runner),
       mParseSetupPin(std::move(parseSetupPin)),
       mConfigFilePath(std::move(configFilePath)),
       mStorageDirectory(std::move(storageDirectory)),
       chipToolWaitLimit_(chipToolWaitLimit),
+      retryDelay_(retryDelay),
       clock_(clock) {
 }
 
@@ -120,7 +122,8 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
                                                                 std::chrono::milliseconds timeout,
                                                                 ChipToolWait wait,
                                                                 const std::vector<std::string>& secretsToMask,
-                                                                bool logDuration) {
+                                                                bool logDuration,
+                                                                const std::function<bool()>& stillWanted) {
     // 차례를 기다린다(정책은 호출자가 정한다). 종료 중이면 앞 실행이 cancelAll로 곧 끝나고,
     // 러너가 새 실행을 거부하므로 기다림도 곧 끝난다
     std::unique_lock<std::timed_mutex> turn(chipToolMutex_, std::defer_lock);
@@ -143,6 +146,12 @@ MatterController::ChipToolOutcome MatterController::runChipTool(const std::vecto
         }
     } else {
         turn.lock();
+    }
+    // 차례를 기다리는 사이 바뀔 수 있으므로 반드시 차례를 얻은 뒤에 확인한다
+    if (stillWanted && !stillWanted()) {
+        ChipToolOutcome superseded;
+        superseded.superseded = true;
+        return superseded;
     }
     // UntilFree 명령이 도는 동안은 짧은 명령이 줄 서지 않게 표시한다(락을 쥔 동안만, 예외에도 풀리게)
     struct ExclusiveMark {
@@ -216,33 +225,74 @@ std::string MatterController::logTail(const std::string& output) {
     return "[앞부분 생략]\n" + output.substr(output.size() - kFailureLogTailBytes);
 }
 
-std::string MatterController::runChipToolCommand(const std::vector<std::string>& subcommand, const std::string& deviceId){
-    const ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded);
-    if (result.busy) return kBusyMarker;      // 기기 탓이 아니다: 오프라인 명부에 올리지 않는다
+std::string MatterController::failureOutputForLog(const std::string& output) {
+    std::string tail = output;
+    if (output.size() > kFailureLogTailBytes) {
+        tail = output.substr(output.size() - kFailureLogTailBytes);
+        // 첫 줄은 중간에서 잘렸으므로 버린다(색상 코드나 글자 조각이 남지 않게)
+        const std::size_t firstLineEnd = tail.find('\n');
+        if (firstLineEnd != std::string::npos && firstLineEnd + 1 < tail.size()) tail.erase(0, firstLineEnd + 1);
+    }
+    std::ostringstream formatted;
+    std::istringstream lines(tail);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::string plain;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (line[i] == '\033' && i + 1 < line.size() && line[i + 1] == '[') {
+                // 색상 코드: ESC [ 숫자·세미콜론 … 끝 글자(0x40~0x7E)
+                i += 2;
+                while (i < line.size() && (line[i] < 0x40 || line[i] > 0x7E)) ++i;
+                continue;
+            }
+            if (line[i] != '\r') plain += line[i] == '\t' ? ' ' : line[i];
+        }
+        if (plain.empty()) continue;
+        // 줄마다 태그를 붙여, 기기가 보낸 글자가 서버의 다른 로그 줄처럼 보이지 않게 한다
+        formatted << "[MatterController]   | " << RequestValidation::sanitizeForLog(plain, plain.size()) << "\n";
+    }
+    return formatted.str();
+}
+
+std::optional<std::string> MatterController::commandFailureReason(const ChipToolOutcome& result) {
+    if (!result.ok) return "실행 실패·시간 초과·비정상 종료";
+    if (!ChipToolOutputParser::hasCommandSuccessMarker(result.output)) return "성공 표지 없음";
+    return ChipToolOutputParser::findCommandErrorKeyword(result.output);
+}
+
+std::string MatterController::runChipToolCommand(const std::vector<std::string>& subcommand, const std::string& deviceId,
+                                                 RetryPolicy retryPolicy, const std::function<bool()>& stillWanted) {
+    const auto abandonForNewerCommand = [&deviceId] {
+        std::cout << "[MatterController] 기기(" << deviceId << ") 새 명령이 들어와 이전 명령은 여기서 멈춤" << std::endl;
+        return std::string(kBusyMarker);
+    };
+    const bool canRetry = retryPolicy == RetryPolicy::Once && !isConfirmedOffline(deviceId);
+    ChipToolOutcome result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded);
+    if (result.busy) return kBusyMarker;      // 기기 탓이 아니다: 실패로 세지 않는다
     if (result.cancelled) return "UNKNOWN";  // 기기 상태를 모르는 것이지 오프라인이 아니다
-    const std::string& output = result.output;
-    if (!result.ok || output.empty() || !ChipToolOutputParser::hasCommandSuccessMarker(output)) {
-        // 재시도마다 같은 줄이 쌓이지 않게 처음 끊겼을 때만 남긴다
-        if (markOffline(deviceId)) {
-            std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: "
-                      << (result.ok ? "성공 표지 없음" : "실행 실패·시간 초과·비정상 종료") << std::endl;
-        }
-        return "OFFLINE";
-    }
-    auto errorKeyword = ChipToolOutputParser::findCommandErrorKeyword(output);
-    if (errorKeyword) {
-        if (markOffline(deviceId)) {
-            std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 에러/오프라인. 사유: " << *errorKeyword << std::endl;
-        }
-        // 안드로이드가 쉽게 식별할 수 있도록 OFFLINE을 반환합니다.
-        return "OFFLINE";
-    }
-    // 통신 성공 시 오프라인 명부에서 제거 (온라인 복구)
-    if (clearOffline(deviceId)) {
-        std::cout << "[MatterController] 기기(" << deviceId << ") 온라인 복구됨." << std::endl;
+    std::optional<std::string> failure = commandFailureReason(result);
+
+    if (failure && canRetry) {
+        if (stillWanted && !stillWanted()) return abandonForNewerCommand();
+        std::cerr << "[MatterController] 기기(" << deviceId << ") 통신 실패, 한 번 더 시도. 사유: " << *failure << std::endl;
+        logFailureOutput(deviceId, result.output);
+        std::this_thread::sleep_for(retryDelay_);  // 차례(chipToolMutex_)를 놓은 상태다
+        result = runChipTool(subcommand, kCommandTimeout, ChipToolWait::Bounded, {}, false, stillWanted);
+        if (result.superseded) return abandonForNewerCommand();
+        if (result.busy) return kBusyMarker;
+        if (result.cancelled) return "UNKNOWN";
+        failure = commandFailureReason(result);
+        if (!failure) std::cout << "[MatterController] 기기(" << deviceId << ") 재시도 성공" << std::endl;
     }
 
-    return output;
+    if (failure) {
+        // 새 명령이 이미 성공했을 수 있다. 옛 명령의 실패로 기기를 오프라인으로 덮어쓰지 않는다
+        if (stillWanted && !stillWanted()) return abandonForNewerCommand();
+        recordFailure(deviceId, canRetry, *failure, result.output);
+        return "OFFLINE";
+    }
+    recordSuccess(deviceId);
+    return result.output;
 }
 // 등록 정보(매핑·파일)는 항상 먼저 정리한다. 반환값은 기기 쪽 해제(chip-tool)의 성공 여부다
 bool MatterController::removeDeviceRegistration(const std::string& serialNumber) {
@@ -255,7 +305,8 @@ bool MatterController::removeDeviceRegistration(const std::string& serialNumber)
             foundNodeId = it->second;
             mSerialToNodeId.erase(it);
             mPairingNodes.erase(*foundNodeId);
-            mOfflineNodes.erase(std::to_string(*foundNodeId));
+            mFailureStreaks.erase(std::to_string(*foundNodeId));
+            mLatestCommandNumber.erase(*foundNodeId);  // 재시도를 기다리던 명령도 보내지 않게 된다
         }
     }
 
@@ -440,29 +491,26 @@ std::optional<std::string> MatterController::getDeviceSerialNumber(uint64_t node
     return "UNKNOWN_SERIAL_" + std::to_string(nodeId);
 }
 
-// 기기 제어 Turn on
 SendOutcome MatterController::turnOn(uint64_t nodeId,uint16_t endpointId){
-    if (isPairing(nodeId)) {
-        std::cout << "[MatterController] 기기 페어링 중... 켜기 요청 스킵." << std::endl;
-        return SendOutcome::Unreachable;
-    }
-    std::cout << "[MatterController] 💡 기기 켜기 요청 (NodeID: " << nodeId << ")" << std::endl;
-
-    const std::string output = runChipToolCommand({"onoff", "on", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId));
-    if (output == kBusyMarker) return SendOutcome::Busy;
-    if (output == "OFFLINE" || output == "UNKNOWN") return SendOutcome::Unreachable;
-    return SendOutcome::Sent;
+    return sendOnOff(nodeId, endpointId, true);
 }
 
-// 기기 제어 Turn off
 SendOutcome MatterController::turnOff(uint64_t nodeId,uint16_t endpointId){
+    return sendOnOff(nodeId, endpointId, false);
+}
+
+SendOutcome MatterController::sendOnOff(uint64_t nodeId, uint16_t endpointId, bool turnOn) {
     if (isPairing(nodeId)) {
-        std::cout << "[MatterController] ⏳ 기기 페어링 중. 끄기 요청 스킵." << std::endl;
+        std::cout << "[MatterController] ⏳ 기기 페어링 중. " << (turnOn ? "켜기" : "끄기") << " 요청 스킵." << std::endl;
         return SendOutcome::Unreachable;
     }
-    std::cout << "[MatterController] 🔌 기기 끄기 요청 (NodeID: " << nodeId << ")" << std::endl;
+    std::cout << "[MatterController] " << (turnOn ? "💡 기기 켜기" : "🔌 기기 끄기") << " 요청 (NodeID: " << nodeId << ")" << std::endl;
 
-    const std::string output = runChipToolCommand({"onoff", "off", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId));
+    // 끄기를 다시 보내기 전에 켜기가 들어왔다면, 늦게 나간 끄기가 방금 켠 기기(PC 전원일 수 있다)를 끄면 안 된다
+    const uint64_t commandNumber = issueCommandNumber(nodeId);
+    const std::string output = runChipToolCommand(
+        {"onoff", turnOn ? "on" : "off", std::to_string(nodeId), std::to_string(endpointId)}, std::to_string(nodeId),
+        RetryPolicy::Once, [this, nodeId, commandNumber] { return isLatestCommand(nodeId, commandNumber); });
     if (output == kBusyMarker) return SendOutcome::Busy;
     if (output == "OFFLINE" || output == "UNKNOWN") return SendOutcome::Unreachable;
     return SendOutcome::Sent;
@@ -543,13 +591,18 @@ std::string MatterController::readDeviceState(const std::string& rawDeviceId, bo
         return "UNKNOWN";  // 상태를 모름(계약 상태 값은 ON·OFF·OFFLINE·UNKNOWN뿐)
     }
 
-    if (!isManualRequest && shouldSkipAutomaticRead(std::to_string(nodeId))) return "OFFLINE";
+    const std::string nodeIdText = std::to_string(nodeId);
+    // 아직 오프라인으로 확정하지 않은 실패는 "모름"이다. 저장된 상태가 그대로 유지된다
+    const auto stateAfterFailure = [&] { return std::string(isConfirmedOffline(nodeIdText) ? "OFFLINE" : "UNKNOWN"); };
+    if (!isManualRequest && shouldSkipAutomaticRead(nodeIdText)) return stateAfterFailure();
 
     try{
-        std::string output = this->runChipToolCommand({"onoff", "read", "on-off", std::to_string(nodeId), "1"}, std::to_string(nodeId));
+        std::string output = this->runChipToolCommand({"onoff", "read", "on-off", nodeIdText, "1"}, nodeIdText,
+                                                      isManualRequest ? RetryPolicy::Once : RetryPolicy::None);
         
         if (output == kBusyMarker) return "UNKNOWN";  // 차례를 못 얻음: 상태를 모름(저장하지 않음)
-        if (output == "OFFLINE" || output == "UNKNOWN") return output;
+        if (output == "OFFLINE") return stateAfterFailure();
+        if (output == "UNKNOWN") return output;
 
         auto onOffState = ChipToolOutputParser::parseOnOffState(output);
         if (onOffState) return *onOffState;
@@ -636,17 +689,75 @@ void MatterController::setPairing(uint64_t nodeId, bool pairing) {
 bool MatterController::shouldSkipAutomaticRead(const std::string& nodeIdText) {
     const auto now = clock_.steadyNow();
     std::lock_guard<std::mutex> stateLock(stateMutex_);
-    const auto it = mOfflineNodes.find(nodeIdText);
-    return it != mOfflineNodes.end() && now - it->second < kOfflineRetryInterval;
+    const auto it = mFailureStreaks.find(nodeIdText);
+    if (it == mFailureStreaks.end()) return false;
+    const auto sinceFailure = now - it->second.lastFailureAt;
+    return it->second.count >= kOfflineFailureCount ? sinceFailure < kOfflineRetryInterval
+                                                    : sinceFailure < kFirstFailureRetryInterval;
 }
-bool MatterController::markOffline(const std::string& nodeIdText) {
+bool MatterController::isConfirmedOffline(const std::string& nodeIdText) {
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    const auto it = mFailureStreaks.find(nodeIdText);
+    return it != mFailureStreaks.end() && it->second.count >= kOfflineFailureCount;
+}
+void MatterController::recordFailure(const std::string& nodeIdText, bool confirmed, const std::string& reason,
+                                     const std::string& output) {
     const auto now = clock_.steadyNow();
-    std::lock_guard<std::mutex> stateLock(stateMutex_);
-    return mOfflineNodes.insert_or_assign(nodeIdText, now).second;
+    bool isFirstFailure = false;
+    bool becameOffline = false;
+    bool shouldLogOutput = false;
+    {
+        std::lock_guard<std::mutex> stateLock(stateMutex_);
+        FailureStreak& streak = mFailureStreaks[nodeIdText];
+        const bool wasOffline = streak.count >= kOfflineFailureCount;
+        // 함께 줄 서 있던 자동 조회가 연달아 실패한 것은 한 번의 끊김이다. 따로 세면 첫 실패를 봐주는 뜻이 없어진다
+        if (!confirmed && streak.count > 0 && !wasOffline && now - streak.lastFailureAt < kFirstFailureRetryInterval) return;
+
+        streak.count = confirmed ? kOfflineFailureCount : std::min(streak.count + 1, kOfflineFailureCount);
+        streak.lastFailureAt = now;
+        const bool isOffline = streak.count >= kOfflineFailureCount;
+        isFirstFailure = !isOffline;
+        becameOffline = isOffline && !wasOffline;
+        // 계속 꺼진 기기가 재확인 때마다 로그를 채우지 않게 한다
+        shouldLogOutput = !output.empty() && (isFirstFailure || becameOffline || now - streak.lastOutputLogAt >= kFailureOutputLogInterval);
+        if (shouldLogOutput) streak.lastOutputLogAt = now;
+    }
+    if (isFirstFailure) {
+        std::cerr << "[MatterController] 기기(" << nodeIdText << ") 1번 실패, 다시 확인 예정. 사유: " << reason << std::endl;
+    } else if (becameOffline) {
+        std::cerr << "[MatterController] 기기(" << nodeIdText << ") 통신 에러/오프라인. 사유: " << reason << std::endl;
+    }
+    if (shouldLogOutput) logFailureOutput(nodeIdText, output);
 }
-bool MatterController::clearOffline(const std::string& nodeIdText) {
+void MatterController::logFailureOutput(const std::string& nodeIdText, const std::string& output) {
+    const std::string formatted = failureOutputForLog(output);
+    if (formatted.empty()) return;
+    // 한 번에 써서 다른 스레드의 로그가 줄 사이에 끼지 않게 한다
+    std::cerr << "[MatterController] 기기(" + nodeIdText + ") chip-tool 출력 끝부분:\n" + formatted << std::flush;
+}
+void MatterController::recordSuccess(const std::string& nodeIdText) {
+    int failures = 0;
+    {
+        std::lock_guard<std::mutex> stateLock(stateMutex_);
+        const auto it = mFailureStreaks.find(nodeIdText);
+        if (it == mFailureStreaks.end()) return;
+        failures = it->second.count;
+        mFailureStreaks.erase(it);
+    }
+    if (failures >= kOfflineFailureCount) {
+        std::cout << "[MatterController] 기기(" << nodeIdText << ") 온라인 복구됨." << std::endl;
+    } else {
+        std::cout << "[MatterController] 기기(" << nodeIdText << ") 1번 실패 뒤 회복" << std::endl;
+    }
+}
+uint64_t MatterController::issueCommandNumber(uint64_t nodeId) {
     std::lock_guard<std::mutex> stateLock(stateMutex_);
-    return mOfflineNodes.erase(nodeIdText) > 0;
+    return mLatestCommandNumber[nodeId] = ++mLastCommandNumber;
+}
+bool MatterController::isLatestCommand(uint64_t nodeId, uint64_t commandNumber) {
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    const auto it = mLatestCommandNumber.find(nodeId);
+    return it != mLatestCommandNumber.end() && it->second == commandNumber;
 }
 
 uint64_t MatterController::reserveNodeIdForPairing() {
